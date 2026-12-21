@@ -54,6 +54,30 @@ function message(text, roomMessage = false) {
   if (element) element.textContent = text;
 }
 
+function readStorage(kind, key) {
+  try { return window[kind].getItem(key); } catch { return undefined; }
+}
+
+function writeStorage(kind, key, value) {
+  try { window[kind].setItem(key, value); return true; } catch { return false; }
+}
+
+function removeStorage(kind, key) {
+  try { window[kind].removeItem(key); return true; } catch { return false; }
+}
+
+const inviteStorageMessage = '이 브라우저의 세션 저장소에 초대 링크를 보관할 수 없어요. 저장소 설정을 확인한 뒤 다시 시도해 주세요.';
+const carryKey = 'genpair-carry';
+
+function canUseSessionStorage() {
+  const key = 'genpair-storage-check';
+  const sample = '0'.repeat(128);
+  if (!writeStorage('sessionStorage', key, sample)) return false;
+  const readable = readStorage('sessionStorage', key) === sample;
+  const removed = removeStorage('sessionStorage', key);
+  return readable && removed;
+}
+
 const button = (id) => document.querySelector('[data-choice="' + CSS.escape(id) + '"]');
 const option = (id) => edition?.questions.find((item) => item.id === id);
 
@@ -235,11 +259,11 @@ function showInvite(guestJoined) {
   const banner = byId('room-invite');
   if (!banner) return;
   if (guestJoined) {
-    sessionStorage.removeItem('invite-' + room);
+    removeStorage('sessionStorage', 'invite-' + room);
     banner.innerHTML = '<p>친구가 방에 들어왔어요.</p>';
     return;
   }
-  const invite = sessionStorage.getItem('invite-' + room);
+  const invite = readStorage('sessionStorage', 'invite-' + room);
   banner.innerHTML = invite
     ? `<label for="invite-url">친구가 열 비공개 링크</label><input id="invite-url" type="url" value="${safe(new URL(invite, location.origin).href)}" readonly><button class="outline-button" type="button" data-copy-invite>초대 링크 복사</button>`
     : '<button class="outline-button" type="button" data-renew-invite>새 초대 링크 만들기</button>';
@@ -301,8 +325,10 @@ async function compare() {
 
 const recentKey = 'genpair-recent';
 function recentItems() {
+  const stored = readStorage('localStorage', recentKey);
+  if (stored === undefined) return null;
   try {
-    const value = JSON.parse(localStorage.getItem(recentKey) || '[]');
+    const value = JSON.parse(stored || '[]');
     return Array.isArray(value) ? value.filter((item) => item && typeof item.name === 'string') : [];
   } catch { return []; }
 }
@@ -313,11 +339,11 @@ const savedReasons = (entry) => Array.isArray(entry.selections) ? entry.selectio
 function displayRecent() {
   const recent = byId('recent');
   if (!recent) return;
-  const items = recentItems();
+  const items = recentItems() || [];
   recent.hidden = !items.length;
   recent.innerHTML = `<h2>이 기기의 최근 약속</h2><ul>${items.map((entry, index) => `<li><strong>${safe(entry.name)}</strong> · ${safe(entry.reasons)}
-    ${savedReasons(entry).map((item, choice) => `<button class="quiet-button" type="button" data-reuse-recent="${index}" data-reuse-reason="${choice}">‘${safe(item.reason)}’로 다시 고르기</button>`).join('')}
-    <button class="quiet-button" type="button" data-clear-recent="${index}">지우기</button></li>`).join('')}</ul>`;
+    ${savedReasons(entry).map((item, choice) => `<button class="quiet-button" type="button" data-reuse-recent="${index}" data-reuse-reason="${choice}">‘${safe(item.reason)}’만 남겨 다시 찾기</button>`).join('')}
+    <button class="quiet-button" type="button" data-clear-recent="${index}">지우기</button></li>`).join('')}</ul><p id="recent-status" role="status"></p>`;
 }
 
 async function copy(value, input) {
@@ -370,13 +396,19 @@ document.addEventListener('click', async (event) => {
   if (id === 'invite-close') return byId('invite-dialog')?.close();
   if (target.matches('.region-list a, .topics a') && chosen.length && !confirm('다른 지역이나 주제를 열면 새 선택을 시작해요. 이동할까요?')) return event.preventDefault();
   if (id === 'invite-confirm') {
+    const status = byId('invite-error');
+    if (!canUseSessionStorage()) {
+      status.textContent = inviteStorageMessage;
+      return;
+    }
+    status.textContent = '';
     target.disabled = true;
     try {
       const result = await api('/api/rooms', { region: edition.slug, category: edition.category, week: edition.week });
-      sessionStorage.setItem('invite-' + result.id, result.invitePath);
+      if (!writeStorage('sessionStorage', 'invite-' + result.id, result.invitePath)) throw new Error(inviteStorageMessage);
       location.assign('/room/' + result.id);
     } catch (error) {
-      byId('invite-error').textContent = error.message;
+      status.textContent = error.message;
       target.disabled = false;
     }
   }
@@ -388,11 +420,14 @@ document.addEventListener('click', async (event) => {
     } catch (error) { message(error.message, true); }
   }
   if ('renewInvite' in props) {
+    if (!canUseSessionStorage()) return message(inviteStorageMessage, true);
+    target.disabled = true;
     try {
       const result = await api(roomEndpoint + '/invite', {});
-      sessionStorage.setItem('invite-' + room, result.invitePath);
+      if (!writeStorage('sessionStorage', 'invite-' + room, result.invitePath)) throw new Error(inviteStorageMessage);
       await refreshRoom();
     } catch (error) { message(error.message, true); }
+    finally { target.disabled = false; }
   }
   if ('copyInvite' in props) {
     const input = byId('invite-url');
@@ -413,7 +448,7 @@ document.addEventListener('click', async (event) => {
         info = await api(roomEndpoint, { action, revision: latest.revision });
       }
       if (info.revoked) {
-        sessionStorage.removeItem('invite-' + room);
+        removeStorage('sessionStorage', 'invite-' + room);
         clearInterval(pollHandle);
         document.querySelector('.workspace').hidden = true;
         document.querySelector('.mobile-action').hidden = true;
@@ -447,29 +482,46 @@ document.addEventListener('click', async (event) => {
       const status = byId('result-status');
       if (status) status.textContent = copied ? '약속 문구를 복사했어요.' : text;
     } else {
-      try {
-        const identity = JSON.stringify([edition.question, place.id, selected.map((item) => item.reason).sort()]);
-        const previous = recentItems().filter((item) => item.identity !== identity);
-        const record = { identity, name: place.name, reasons, category: edition.category, region: edition.slug, question: edition.question,
-          selections: selected.map(({ reason, venue }) => ({ reason, venue })) };
-        localStorage.setItem(recentKey, JSON.stringify([record, ...previous].slice(0, 8)));
-        displayRecent();
-        byId('result-status').textContent = '이 기기의 최근 약속에 남겼어요.';
-      } catch { byId('result-status').textContent = '이 기기에서 저장할 수 없어요.'; }
+      const status = byId('result-status');
+      const items = recentItems();
+      if (!items) {
+        status.textContent = '이 기기에서 저장할 수 없어요.';
+        return;
+      }
+      const identity = JSON.stringify([edition.question, place.id, selected.map((item) => item.reason).sort()]);
+      const previous = items.filter((item) => item.identity !== identity);
+      const record = { identity, name: place.name, reasons, category: edition.category, region: edition.slug, question: edition.question,
+        selections: selected.map(({ reason, venue }) => ({ reason, venue })) };
+      if (!writeStorage('localStorage', recentKey, JSON.stringify([record, ...previous].slice(0, 8)))) {
+        status.textContent = '이 기기에서 저장할 수 없어요.';
+        return;
+      }
+      displayRecent();
+      status.textContent = '이 기기의 최근 약속에 남겼어요.';
     }
   }
   if ('clearRecent' in props) {
     const items = recentItems();
-    items.splice(Number(props.clearRecent), 1);
-    localStorage.setItem(recentKey, JSON.stringify(items));
-    displayRecent();
+    if (items) items.splice(Number(props.clearRecent), 1);
+    if (items && writeStorage('localStorage', recentKey, JSON.stringify(items))) displayRecent();
+    else byId('recent-status').textContent = '이 브라우저에서 최근 약속을 지울 수 없어요.';
   }
   if ('reuseRecent' in props) {
-    const entry = recentItems()[Number(props.reuseRecent)];
+    const items = recentItems();
+    const status = byId('recent-status');
+    if (!items) {
+      status.textContent = '최근 약속을 읽을 수 없어요. 화면에서 이유를 직접 골라 주세요.';
+      return;
+    }
+    const entry = items[Number(props.reuseRecent)];
     if (!entry || !/^[a-z0-9-]+$/u.test(entry.region) || !/^[a-z]+$/u.test(entry.category)) return;
     const selected = savedReasons(entry)[Number(props.reuseReason)];
     if (!selected) return;
-    sessionStorage.setItem('genpair-carry', JSON.stringify({ question: entry.question, reason: selected.reason, venue: selected.venue }));
+    const carry = JSON.stringify({ question: entry.question, reason: selected.reason, venue: selected.venue });
+    if (!canUseSessionStorage() || !writeStorage('sessionStorage', carryKey, carry)) {
+      status.textContent = '고른 이유를 가져올 수 없어요. 화면에서 이유를 직접 골라 주세요.';
+      return;
+    }
     location.assign(entry.category === 'cafes' ? '/regions/' + entry.region : '/topics/' + entry.category + '/' + entry.region);
   }
 });
@@ -493,9 +545,8 @@ for (const input of document.querySelectorAll('input[name="scope"], #fixed-venue
 
 if (edition) {
   renderSelection();
-  const carry = !room && sessionStorage.getItem('genpair-carry');
-  if (carry) {
-    sessionStorage.removeItem('genpair-carry');
+  const carry = !room && readStorage('sessionStorage', carryKey);
+  if (carry && removeStorage('sessionStorage', carryKey)) {
     try {
       const entry = JSON.parse(carry);
       const found = (!entry.question || entry.question === edition.question) && edition.questions.find((item) => entry.reason === item.reason && entry.venue === item.venue);

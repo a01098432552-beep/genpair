@@ -2,6 +2,11 @@ node_modules/
 .wrangler/
 dist/
 test-results/
+/NUL/
+*.log
+api.txt
+*.pem
+*.key
 .dev.vars
 .dev.vars.*
 .env
