@@ -4,7 +4,7 @@
 
 ## 로컬 실행
 
-Node.js 24와 pnpm을 사용합니다. 이 폴더에서 실행합니다.
+Node.js 24와 pnpm 11.25.0에서 검증했습니다. 이 프로젝트에서는 `esbuild`와 `workerd`의 설치 스크립트를 실행하지 않습니다. 아래 명령은 이 폴더에서 실행합니다.
 
 ```sh
 pnpm install --frozen-lockfile
