@@ -1,0 +1,26 @@
+{
+  "slug": "gg-gimpo",
+  "category": "cafes",
+  "week": "2026-12-20",
+  "status": "complete",
+  "models": ["시험 AI"],
+  "questions": [
+    { "id": "gimpo-pond", "venue": "물가 카페", "reason": "연못", "model": "시험 AI", "modelId": "test/model", "entityId": "pond-test" },
+    { "id": "gimpo-brunch", "venue": "브런치 카페", "reason": "브런치", "model": "시험 AI", "modelId": "test/model", "entityId": "brunch-test" },
+    { "id": "fixture-exhibition", "venue": "전시관 카페", "reason": "전시", "model": "시험 AI", "modelId": "test/model", "entityId": "exhibition-test" }
+  ],
+  "places": [
+    {
+      "id": "central-cafe",
+      "name": "공원카페",
+      "address": "시험 주소",
+      "verified": true,
+      "entityRef": "central-test",
+      "sources": [{ "title": "장소 안내", "url": "https://example.test/place", "detail": "두 조건을 안내합니다." }],
+      "facts": [
+        { "reason": "연못", "model": "시험 AI", "modelId": "test/model", "entityId": "central-test", "detail": "연못을 소개합니다." },
+        { "reason": "브런치", "model": "시험 AI", "modelId": "test/model", "entityId": "central-test", "detail": "브런치를 소개합니다." }
+      ]
+    }
+  ]
+}

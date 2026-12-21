@@ -65,3 +65,23 @@ test('정기 휴관은 두 이유 확인 집계와 별도로 셈한다', () => {
   assert.equal(report.totals.verifiedPairs, 2);
   assert.equal(report.totals.regularClosurePairs, 2);
 });
+
+test('공식 카드와 기존 AI 카드의 집계를 나누고 유효기간이 지난 공식 카드는 비교에서 뺀다', () => {
+  const officialSource = { ...source, checkedOn: '2026-12-22', expiresOn: '2026-12-24' };
+  const officialCard = { id: 'official-parking', kind: 'official', venue: '근거가 있는 장소', reason: '주차',
+    entityId: 'matched', source: officialSource };
+  const officialFact = { kind: 'official', reason: '주차', entityId: 'matched', sourceIndex: 0, detail: '공식 주차 안내' };
+  const place = location(['연못', '브런치']);
+  const extended = { ...cafe, questions: [...cafe.questions, officialCard],
+    places: [{ ...place, sources: [officialSource], facts: [...place.facts, officialFact], mentionModels: [model] }] };
+  const report = auditEdition({ editions: [extended] }, '2026-12-22');
+  assert.deepEqual(report.issues, {});
+  assert.equal(report.originalTotals.totalPairs, 6);
+  assert.equal(report.originalTotals.verifiedPairs, 2);
+  assert.equal(report.totals.totalPairs, 10);
+  assert.equal(report.totals.verifiedPairs, 5);
+  const expired = auditEdition({ editions: [extended] }, '2026-12-25');
+  assert.deepEqual(expired.issues, {});
+  assert.equal(expired.totals.verifiedPairs, 2);
+  assert.equal(expired.totals.totalPairs, 6);
+});

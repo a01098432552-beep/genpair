@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { editionTarget, liveEdition, targetsForScope } from '../src/edition-store.js';
+import { completedWeek, refreshLookup, refreshOne, removeOldRevisions } from '../src/refresh-worker.js';
+import worker from '../src/worker.js';
+import selection from './fixtures/selection.json' with { type: 'json' };
+
+const week = '2026-12-27';
+const bundledWeek = '2026-12-20';
+const key = 'local-test-fixture';
+const origin = 'https://genpair.test';
+const now = Date.parse('2026-12-28T00:02:00Z');
+const goodHeaders = { 'content-type': 'application/json', 'x-ratelimit-limit': '10',
+  'x-ratelimit-remaining': '9', 'x-quota-remaining': '94', 'x-quota-month-remaining': '920' };
+const json = (value, header = {}) => new Response(JSON.stringify(value), { headers: { ...goodHeaders, ...header } });
+const target = editionTarget('cafes', 'gg-gimpo');
+const completed = (scope) => ({ scope, status: 'completed', questions_completed: 161, questions_total: 161, week_start: week });
+
+function localDB() {
+  const sqlite = new DatabaseSync(':memory:');
+  for (const name of ['0001_rooms.sql', '0002_room_budget.sql', '0003_edition_refresh.sql', '0004_edition_question.sql', '0005_room_agreements.sql']) {
+    sqlite.exec(readFileSync(new URL('../migrations/' + name, import.meta.url), 'utf8'));
+  }
+  const prepare = (sql) => ({
+    bind(...values) {
+      const statement = sqlite.prepare(sql);
+      return {
+        async run() { return { meta: { changes: statement.run(...values).changes } }; },
+        async first() { return statement.get(...values) || null; },
+      };
+    },
+  });
+  const batch = async (statements) => {
+    sqlite.exec('BEGIN');
+    try {
+      const result = [];
+      for (const statement of statements) result.push(await statement.run());
+      sqlite.exec('COMMIT');
+      return result;
+    } catch (error) {
+      sqlite.exec('ROLLBACK');
+      throw error;
+    }
+  };
+  return { prepare, batch, sqlite };
+}
+
+function responseBody(venue) {
+  return {
+    week_start: week, methodology_version: 'test-methodology',
+    question: { id: target.questionId || 'fixture-question-id', slug: target.question, region_id: target.regionId, text: '김포 카페 추천' },
+    models: [{ model_id: 'google/gemini-3.5-flash-lite', name: 'Gemini' }],
+    responses: [{
+      model_id: 'google/gemini-3.5-flash-lite', status: 'ok', week_start: week,
+      response_text: `1. ${venue} - 연못과 브런치가 있어요.`,
+      entities: [{ name: venue, id: 'fixture-entity-id', slug: 'fixture-entity', rank: 1 }],
+    }],
+  };
+}
+
+test('공식 완료 주와 한국 날짜의 제한을 확인해 일요일 한도가 차면 월요일에 재개한다', async () => {
+  assert.equal(targetsForScope('regional').length, 121);
+  assert.equal(targetsForScope('national').length, 40);
+  assert.equal(completedWeek({ runs: [completed('national'), { ...completed('regional'), week_start: '2026-02-31' }] }, 'regional'), null);
+  const sunday = Date.parse('2026-12-26T15:15:00Z');
+  const reply = await refreshLookup('runs', { scope: 'regional', weeks: 3 }, { key, now: sunday, fetcher: async (url, init) => {
+    assert.equal(url.origin, 'https://www.genrank.com');
+    assert.equal(init.redirect, 'error');
+    assert.equal(url.searchParams.get('language'), 'ko');
+    return new Response(null, { status: 429, headers: { ...goodHeaders, 'x-quota-remaining': '0', 'retry-after': '60' } });
+  } });
+  assert.equal(reply.limited, true);
+  assert.equal(reply.delayUntil, Date.parse('2026-12-27T15:01:05Z'));
+});
+
+test('완료 두 범위를 따로 처리하고 한 질문의 오류 후에도 새 판, 이전 주 표시와 고정된 방을 제공한다', async () => {
+  const db = localDB();
+  const env = { ROOM_DB: db, GENPAIR_REFRESH_ENABLED: 'true', GENRANK_API_KEY: key };
+  const calls = [];
+  let name = '새 카페';
+  const fetcher = async (url) => {
+    calls.push(url.pathname);
+    if (url.pathname.endsWith('/runs')) return json({ runs: [completed(url.searchParams.get('scope'))] });
+    if (url.pathname.includes(target.question + '/results')) return json(responseBody(name));
+    return new Response(null, { status: 404, headers: goodHeaders });
+  };
+  await refreshOne(env, { now, fetcher });
+  await refreshOne(env, { now: now + 65_000, fetcher });
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM edition_refresh_jobs').get().count, 161);
+  db.sqlite.prepare("DELETE FROM edition_refresh_jobs WHERE slug NOT IN ('gg-gimpo', 'gg-yongin') OR category <> 'cafes'").run();
+  await refreshOne(env, { now: now + 130_000, fetcher });
+  await refreshOne(env, { now: now + 195_000, fetcher });
+  assert.equal(calls.length, 4);
+  const fresh = await liveEdition(db, 'cafes', 'gg-gimpo');
+  const previous = await liveEdition(db, 'cafes', 'gg-yongin');
+  assert.equal(fresh.week, week);
+  assert.equal(fresh.questions[0].venue, name);
+  assert.equal(previous.week, bundledWeek);
+  assert.equal(previous.priorWeek, true);
+  assert.equal(previous.currentWeek, week);
+  assert.match(await (await worker.fetch(new Request(origin + '/regions/gg-yongin'), env)).text(), /이전 측정 주, 최신 완료 주 2026-12-27/u);
+  const makeRoom = new Request(origin + '/api/rooms', {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ region: 'gg-gimpo', category: 'cafes', week, editionRevision: fresh.revision }),
+  });
+  const response = await worker.fetch(makeRoom, env);
+  assert.equal(response.status, 201);
+  const { id } = await response.json();
+  const cookie = response.headers.get('set-cookie').split(';')[0];
+  assert.equal(db.sqlite.prepare('SELECT edition_revision FROM rooms WHERE id = ?').get(id).edition_revision, fresh.revision);
+  db.sqlite.prepare("INSERT INTO edition_refresh_jobs (category, slug, week, ready_at) VALUES ('cafes', 'gg-gimpo', ?, ?)").run(week, now);
+  name = '다시 갱신한 카페';
+  await refreshOne(env, { now: now + 260_000, fetcher });
+  assert.notEqual((await liveEdition(db, 'cafes', 'gg-gimpo')).revision, fresh.revision);
+  const pinned = await worker.fetch(new Request(origin + '/room/' + id, { headers: { cookie } }), env);
+  const page = await pinned.text();
+  assert.equal(pinned.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.match(page, /새 카페/u);
+  assert.doesNotMatch(page, /다시 갱신한 카페|local-test-fixture/u);
+  db.sqlite.close();
+});
+
+test('오래된 판을 쓰는 방도 열려 있으면 보존하고 철회하거나 만료되면 정리한다', async (t) => {
+  const db = localDB();
+  t.after(() => db.sqlite.close());
+  const env = { ROOM_DB: db };
+  const insert = db.sqlite.prepare(`INSERT INTO edition_revisions (category, slug, revision, week, published_at, snapshot)
+    VALUES ('cafes', 'gg-gimpo', ?, ?, ?, ?)`);
+  const create = async (revision) => {
+    insert.run(revision, selection.week, Date.now() - 43 * 86_400_000, JSON.stringify(selection));
+    const result = await worker.fetch(new Request(origin + '/api/rooms', {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ category: 'cafes', region: 'gg-gimpo', week: selection.week, editionRevision: revision }),
+    }), env);
+    assert.equal(result.status, 201);
+    return { id: (await result.json()).id, cookie: result.headers.get('set-cookie').split(';')[0] };
+  };
+  const active = await create('a'.repeat(24));
+  const expires = await create('b'.repeat(24));
+  await removeOldRevisions(db);
+  const path = origin + '/api/rooms/' + active.id;
+  const kept = await worker.fetch(new Request(path, { headers: { cookie: active.cookie } }), env);
+  assert.equal(kept.status, 200);
+
+  const { revision } = await kept.json();
+  const revoked = await worker.fetch(new Request(path, {
+    method: 'POST', headers: { origin, 'content-type': 'application/json', cookie: active.cookie },
+    body: JSON.stringify({ action: 'revoke', revision }),
+  }), env);
+  assert.deepEqual(await revoked.json(), { revoked: true });
+  await removeOldRevisions(db);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS total FROM edition_revisions').get().total, 1);
+
+  const { expires_at: expiry } = db.sqlite.prepare('SELECT expires_at FROM rooms WHERE id = ?').get(expires.id);
+  await removeOldRevisions(db, expiry);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS total FROM edition_revisions').get().total, 0);
+});
+
+test('방 판본이 없어도 소유자만 링크를 철회할 수 있고 오래된 동작은 거절한다', async (t) => {
+  const db = localDB();
+  t.after(() => db.sqlite.close());
+  const env = { ROOM_DB: db };
+  const editionRevision = 'a'.repeat(24);
+  db.sqlite.prepare(`INSERT INTO edition_revisions (category, slug, revision, week, published_at, snapshot)
+    VALUES ('cafes', 'gg-gimpo', ?, ?, ?, ?)`).run(editionRevision, selection.week, now, JSON.stringify(selection));
+  const get = (path, cookie = '') => worker.fetch(new Request(origin + path, { headers: { cookie } }), env);
+  const post = (path, body, cookie = '', requestOrigin = origin) => worker.fetch(new Request(origin + path, {
+    method: 'POST', headers: { origin: requestOrigin, 'content-type': 'application/json', cookie }, body: JSON.stringify(body),
+  }), env);
+  const created = await post('/api/rooms', { category: 'cafes', region: 'gg-gimpo', week: selection.week, editionRevision });
+  assert.equal(created.status, 201);
+  const owner = created.headers.get('set-cookie').split(';')[0];
+  const room = await created.json();
+  const path = '/api/rooms/' + room.id;
+  const { revision: beforeJoin } = await (await get(path, owner)).json();
+  const joined = await post(path + '/join', { consent: true, invite: room.invitePath.split('#')[1] });
+  assert.equal(joined.status, 200);
+  const guest = joined.headers.get('set-cookie').split(';')[0];
+  db.sqlite.exec('DELETE FROM edition_revisions');
+
+  const unavailable = await get('/room/' + room.id, owner);
+  assert.equal(unavailable.status, 200);
+  assert.equal(unavailable.headers.get('cache-control'), 'private, no-store');
+  const page = await unavailable.text();
+  assert.match(page, /data-room-action="revoke"/u);
+  assert.doesNotMatch(page, /초대 링크 복사|data-choice=|고른 조건의 결과/u);
+  assert.doesNotMatch(await (await get('/room/' + room.id, guest)).text(), /data-room-action="revoke"/u);
+  assert.doesNotMatch(await (await get('/room/' + room.id)).text(), /data-room-action="revoke"/u);
+  assert.equal((await get(path)).status, 404);
+  assert.equal((await get(path, guest)).status, 503);
+
+  const summary = await (await get(path, owner)).json();
+  assert.deepEqual(summary, { revision: beforeJoin + 1, editionUnavailable: true });
+  const revoke = { action: 'revoke', revision: summary.revision };
+  assert.equal((await post(path, revoke)).status, 404);
+  assert.equal((await post(path, revoke, guest)).status, 403);
+  assert.equal((await post(path, revoke, owner, 'https://other.test')).status, 403);
+  assert.equal((await post(path, { ...revoke, revision: beforeJoin }, owner)).status, 409);
+  assert.deepEqual(await (await post(path, revoke, owner)).json(), { revoked: true });
+  assert.equal((await post(path, revoke, owner)).status, 404);
+  assert.equal((await get(path, guest)).status, 404);
+});
+
+test('D1은 날짜가 바뀐 방의 기존 장소를 보존하고 두 사람의 대상 장소 동의를 적용한다', async () => {
+  const db = localDB();
+  const env = { ROOM_DB: db };
+  const [cafe] = selection.places;
+  const [pond, brunch] = selection.questions;
+  const open = { ...cafe, id: 'garden-cafe', name: '정원카페',
+    facts: cafe.facts.map((fact) => ({ ...fact, entityId: 'garden-cafe' })) };
+  const edition = { ...selection, places: [{ ...cafe, closedWeekdays: [2] }, open] };
+  const editionRevision = 'a'.repeat(24);
+  db.sqlite.prepare(`INSERT INTO edition_revisions (category, slug, revision, week, published_at, snapshot)
+    VALUES ('cafes', 'gg-gimpo', ?, ?, ?, ?)`).run(editionRevision, edition.week, now, JSON.stringify(edition));
+  const clock = Date.now;
+  const get = (path, cookie) => worker.fetch(new Request(origin + path, { headers: { cookie } }), env);
+  const post = (path, body, cookie = '') => worker.fetch(new Request(origin + path, {
+    method: 'POST', headers: { origin, 'content-type': 'application/json', cookie }, body: JSON.stringify(body),
+  }), env);
+  try {
+    Date.now = () => Date.parse('2026-12-21T12:00:00+09:00');
+    const created = await post('/api/rooms', { category: 'cafes', region: 'gg-gimpo', week: edition.week, editionRevision });
+    assert.equal(created.status, 201);
+    const owner = created.headers.get('set-cookie').split(';')[0];
+    const room = await created.json();
+    const path = '/api/rooms/' + room.id;
+    const joined = await post(path + '/join', { consent: true, invite: room.invitePath.split('#')[1] });
+    assert.equal(joined.status, 200);
+    const guest = joined.headers.get('set-cookie').split(';')[0];
+    const update = async (cookie, body, status = 200) => {
+      const { revision } = await (await get(path, cookie)).json();
+      const response = await post(path, { ...body, revision }, cookie);
+      assert.equal(response.status, status);
+      return response.json();
+    };
+    await update(owner, { action: 'choose', choice: { ids: [pond.id], allowOther: true } });
+    await update(guest, { action: 'choose', choice: { ids: [brunch.id], allowOther: true } });
+    await update(owner, { action: 'vote', vote: 'accept', placeId: cafe.id });
+    const agreed = await update(guest, { action: 'vote', vote: 'accept', placeId: cafe.id });
+    assert.equal(agreed.result.place.id, cafe.id);
+    Date.now = () => Date.parse('2026-12-22T12:00:00+09:00');
+    const nextDay = await (await get(path, guest)).json();
+    assert.equal(nextDay.result.availability.state, 'regular-closure');
+    assert.equal(nextDay.result.place.id, cafe.id);
+    assert.equal(nextDay.proposal.place.id, open.id);
+    await update(guest, { action: 'vote', vote: 'accept', placeId: cafe.id }, 409);
+    const pending = await update(owner, { action: 'vote', vote: 'accept', placeId: open.id });
+    assert.equal(pending.result.place.id, cafe.id);
+    assert.equal(pending.otherVote, null);
+    const changed = await update(guest, { action: 'vote', vote: 'accept', placeId: open.id });
+    assert.equal(changed.result.place.id, open.id);
+    assert.deepEqual(await update(owner, { action: 'revoke' }), { revoked: true });
+    const erased = db.sqlite.prepare('SELECT agreement, owner_vote_place_id, guest_vote_place_id FROM rooms WHERE id = ?').get(room.id);
+    assert.ok(Object.values(erased).every((value) => value === null));
+  } finally {
+    Date.now = clock;
+    db.sqlite.close();
+  }
+});

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compareChoices, getEdition, visitStatus } from '../src/catalog.js';
 import { verifyExcerpt } from '../scripts/proof.mjs';
+import editionFixture from './fixtures/selection.json' with { type: 'json' };
 
 const response = {
   entities: [{ id: '12345678-abc', name: 'Alpha Cafe' }, { id: '87654321-abc', name: '베타 카페' }],
@@ -24,12 +25,21 @@ test('빈 줄과 구조화한 특징은 허용하고 다른 제목과 부수 지
   assert.equal(verifyExcerpt(fixture, '12345678', ['알파 카페 강변미술관', '설치', '다른미술관']), null);
 });
 
-test('결과 후보의 마지막 원문 근거를 빼면 가혜리 확정이 사라진다', () => {
-  const edition = getEdition('gg-gimpo');
-  const place = edition.places.find((candidate) => candidate.id === 'gahye');
-  assert.ok(place.facts.every((fact) => fact.modelId && fact.entityId === place.facts[0].entityId));
-  const incomplete = { ...edition, places: [{ ...place, facts: place.facts.slice(0, 1) }] };
-  const result = compareChoices(incomplete, [{ ids: ['gimpo-pond', 'gimpo-brunch'], allowOther: true }]);
+test('후보에서 저장한 취향의 마지막 AI·공식 근거를 모두 빼면 확정이 사라진다', () => {
+  const edition = editionFixture;
+  const place = edition.places[0];
+  const choice = [{ ids: ['gimpo-pond', 'gimpo-brunch'], allowOther: true }];
+  const today = '2026-12-22';
+  const source = { ...place.sources[0], checkedOn: today };
+  const [pond, brunch] = place.facts;
+  const official = { kind: 'official', reason: brunch.reason, entityId: brunch.entityId, sourceIndex: 0, detail: '공식 식사 안내' };
+  const current = { ...place, sources: [source], mentionModels: [{ model: brunch.model, modelId: brunch.modelId }] };
+  const testEdition = (facts) => ({ ...edition, places: [{ ...current, facts }] });
+  const mixed = compareChoices(testEdition([pond, brunch, official, official]), choice, today);
+  assert.equal(mixed.evidence[1].kind, undefined);
+  assert.deepEqual(mixed.evidenceGroups.map((facts) => facts.map(({ kind }) => kind)), [[undefined], [undefined, 'official']]);
+  assert.equal(compareChoices(testEdition([pond, official]), choice, today).evidence[1].kind, 'official');
+  const result = compareChoices(testEdition([pond]), choice, today);
   assert.equal(result.state, 'unverified');
   assert.equal(result.place, null);
 });

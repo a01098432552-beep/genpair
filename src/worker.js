@@ -1,4 +1,6 @@
-import { categories, compareChoices, getEdition, placePages, topicList, topicUrl, validChoice, verifiedPartners } from './catalog.js';
+import { categories, compareChoices, placePages, topicList, topicUrl, validChoice, verifiedPartners } from './catalog.js';
+import { liveEdition, targetForQuestion } from './edition-store.js';
+import { refreshOne, removeOldRevisions } from './refresh-worker.js';
 import { commitRoom, createRoom, getRoom, joinRoom, nextRoomState, presentRoom, renewInvite, roomRole, sessionCookie } from './rooms.js';
 import { appPage, errorPage, publicPage, roomPage } from './views.js';
 
@@ -75,17 +77,25 @@ async function api(request, env, pathname) {
     body = parsed.body;
   }
   if (pathname === '/api/compare' && body) {
-    const edition = getEdition(body.region, body.week, undefined, body.category);
+    const edition = await editionFromSelection(db, body);
     if (!edition || !validChoice(edition, body.choice, 2)) return problem(422);
-    return json(compareChoices(edition, [body.choice]));
+    const result = compareChoices(edition, [body.choice]);
+    if (result.state === 'verified') return json(result);
+    const alternatives = body.choice.ids.flatMap((keepId) => {
+      const kept = { ...body.choice, ids: [keepId] };
+      if (!validChoice(edition, kept, 1)) return [];
+      const matches = verifiedPartners(edition, kept).filter(({ id }) => !body.choice.ids.includes(id));
+      return matches.length ? [{ keepId, matches }] : [];
+    });
+    return json({ ...result, alternatives });
   }
   if (pathname === '/api/suggestions' && body) {
-    const edition = getEdition(body.region, body.week, undefined, body.category);
+    const edition = await editionFromSelection(db, body);
     if (!edition || !validChoice(edition, body.choice, 1)) return problem(422);
     return json(verifiedPartners(edition, body.choice));
   }
   if (pathname === '/api/rooms' && body) {
-    const edition = getEdition(body.region, body.week, undefined, body.category);
+    const edition = await editionFromSelection(db, body);
     if (!edition || !edition.questions.length) return problem(422);
     const created = await createRoom(db, edition);
     if (!created) return json({ error: '초대 요청이 많아요. 1분 뒤 다시 시도해 주세요.' }, 429, { 'Retry-After': '60' });
@@ -98,8 +108,6 @@ async function api(request, env, pathname) {
   const [, id, operation] = match;
   const room = await getRoom(db, id);
   if (!room) return problem(404);
-  const edition = getEdition(room.region, room.edition, undefined, room.category);
-  if (!edition) return problem(503);
   const role = await roomRole(request, room);
 
   if (operation === 'join' && body) {
@@ -114,6 +122,13 @@ async function api(request, env, pathname) {
     return invite ? json({ invitePath: `/room/${id}#${invite}` }) : problem(409);
   }
   if (operation) return problem(404);
+  const revoke = body?.action === 'revoke';
+  if (revoke && role !== 'owner') return problem(403);
+  const edition = revoke ? null : await editionInRoom(db, room);
+  if (!edition && !revoke) {
+    if (request.method === 'GET' && role === 'owner') return json({ revision: room.revision, editionUnavailable: true });
+    return problem(503);
+  }
   if (request.method === 'GET') return json(presentRoom(room, role, edition));
   if (body) {
     const next = nextRoomState(room, role, body, edition);
@@ -122,6 +137,18 @@ async function api(request, env, pathname) {
     return json(next.room.state === 'revoked' ? { revoked: true } : presentRoom(next.room, role, edition));
   }
   return problem(404);
+}
+
+function editionFromSelection(db, body) {
+  const category = body.category || 'cafes';
+  if (!Object.hasOwn(categories, category) || typeof body.region !== 'string'
+    || (body.week != null && (typeof body.week !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(body.week)))
+    || (body.editionRevision != null && typeof body.editionRevision !== 'string')) return null;
+  return liveEdition(db, category, body.region, { week: body.week, revision: body.editionRevision });
+}
+
+function editionInRoom(db, room) {
+  return liveEdition(db, room.category, room.region, { week: room.edition, revision: room.edition_revision || 'bundled' });
 }
 
 function robots(origin) {
@@ -138,8 +165,13 @@ function sitemap(origin) {
 }
 
 export default {
-  async scheduled(_schedule, env, context) {
-    context.waitUntil(env.ROOM_DB.prepare('DELETE FROM rooms WHERE expires_at <= ?').bind(Date.now()).run());
+  async scheduled(schedule, env, context) {
+    if (schedule.cron === '17 18 * * *') {
+      context.waitUntil(Promise.all([
+        env.ROOM_DB.prepare('DELETE FROM rooms WHERE expires_at <= ?').bind(Date.now()).run(),
+        removeOldRevisions(env.ROOM_DB),
+      ]));
+    } else if (schedule.cron === '* * * * *') context.waitUntil(refreshOne(env));
   },
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -150,25 +182,31 @@ export default {
       if (!['GET', 'HEAD'].includes(request.method)) return html(errorPage(404, url), 404, privatePage);
       if (pathname === '/robots.txt') return response(robots(url.origin), 'text/plain; charset=utf-8', 200);
       if (pathname === '/sitemap.xml') return response(sitemap(url.origin), 'application/xml; charset=utf-8', 200);
-      if (pathname === '/') return html(appPage(getEdition('gg-gimpo'), url));
+      if (pathname === '/') return html(appPage(await liveEdition(env.ROOM_DB, 'cafes', 'gg-gimpo'), url));
       const location = pathname.match(/^\/regions\/([a-z0-9-]+)$/u);
       if (location) {
-        const edition = getEdition(location[1]);
+        const edition = await liveEdition(env.ROOM_DB, 'cafes', location[1]);
         return edition ? html(appPage(edition, url)) : html(errorPage(404, url), 404);
       }
       const topic = pathname.match(/^\/topics\/([a-z]+)\/([a-z0-9-]+)$/u);
       if (topic) {
-        const edition = getEdition(topic[2], undefined, undefined, topic[1]);
+        const edition = await liveEdition(env.ROOM_DB, topic[1], topic[2]);
         return edition ? html(appPage(edition, url)) : html(errorPage(404, url), 404);
       }
       if (privatePage) {
         const id = pathname.slice(6);
         const room = await getRoom(env.ROOM_DB, id);
         const role = room ? await roomRole(request, room) : null;
-        const edition = role ? getEdition(room.region, room.edition, undefined, room.category) : null;
-        return html(roomPage(id, edition, role, url), 200, true);
+        const edition = role ? await editionInRoom(env.ROOM_DB, room) : null;
+        if (role === 'guest' && !edition) return html(errorPage(503, url), 503, true);
+        return html(roomPage(id, edition, role, url, role === 'owner' && !edition ? room.revision : undefined), 200, true);
       }
-      const page = publicPage(url);
+      const place = pathname.match(/^\/places\/([a-z]+)\/([a-z0-9-]+)\/([a-z0-9-]+)$/u);
+      const question = pathname.match(/^\/questions\/([a-z0-9-]+)$/u);
+      const questionTarget = question && targetForQuestion(question[1]);
+      const edition = place ? await liveEdition(env.ROOM_DB, place[1], place[2])
+        : questionTarget ? await liveEdition(env.ROOM_DB, questionTarget.category, questionTarget.slug) : null;
+      const page = publicPage(url, edition);
       if (page) return html(page);
       return html(errorPage(404, url), 404);
     } catch {

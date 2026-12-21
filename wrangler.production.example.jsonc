@@ -21,7 +21,10 @@
   "observability": {
     "enabled": false
   },
+  "vars": {
+    "GENPAIR_REFRESH_ENABLED": "true"
+  },
   "triggers": {
-    "crons": ["17 18 * * *"]
+    "crons": ["17 18 * * *", "* * * * *"]
   }
 }

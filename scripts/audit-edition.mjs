@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { categories, compareChoices, topicList } from '../src/catalog.js';
+import { categories, compareChoices, publicEvidenceSource, selectableCards, topicList, validOfficialCard, validOfficialFact } from '../src/catalog.js';
 import published from '../src/data/published-editions.json' with { type: 'json' };
 
 const koreaOffset = 9 * 3600 * 1000;
@@ -18,12 +18,6 @@ export function auditDate(value, now = new Date()) {
   throw new Error('유효한 한국 날짜를 YYYY-MM-DD 형식으로 지정해 주세요.');
 }
 
-function publicSource(source) {
-  if (!hasText(source?.title) || !hasText(source.detail) || !hasText(source.url) || !URL.canParse(source.url)) return false;
-  const url = new URL(source.url);
-  return url.protocol === 'https:' && !url.username && !url.password;
-}
-
 function validateEdition(edition, issue) {
   if (!hasText(edition.question) || edition.status !== 'complete'
     || !Array.isArray(edition.models) || !edition.models.length || !Array.isArray(edition.questions) || !Array.isArray(edition.places)) {
@@ -39,9 +33,14 @@ function validateEdition(edition, issue) {
   }
   const cardIds = new Set();
   for (const card of edition.questions) {
-    if (!hasText(card?.id) || !hasText(card.venue) || !hasText(card.reason) || !label(card.reason) || !hasText(card.entityId) || cardIds.has(card.id)) issue('card');
-    if (card && !validModel(card)) issue('cardModel');
-    if (card) cardIds.add(card.id);
+    if (!hasText(card?.id) || !hasText(card.venue) || !hasText(card.reason) || !label(card.reason) || !hasText(card.entityId) || cardIds.has(card.id)) {
+      issue('card');
+      continue;
+    }
+    if (card.kind === 'official') {
+      if (!validOfficialCard(edition, card, card.source?.checkedOn)) issue('officialCard');
+    } else if (!validModel(card)) issue('cardModel');
+    cardIds.add(card.id);
   }
   const placeIds = new Set();
   for (const place of edition.places) {
@@ -55,10 +54,13 @@ function validateEdition(edition, issue) {
       continue;
     }
     if (!place.verified) continue;
-    if (!hasText(place.address) || !Array.isArray(place.sources) || !place.sources.length || !place.sources.every(publicSource)) issue('sources');
+    if (!hasText(place.address) || !Array.isArray(place.sources) || !place.sources.length
+      || !place.sources.every((source) => publicEvidenceSource(source) && hasText(source.detail))) issue('sources');
     if (new Set(place.facts.map(({ reason }) => label(reason))).size < 2) issue('verifiedReasons');
     for (const fact of place.facts) {
-      if (!validModel(fact)) issue('factModel');
+      if (fact.kind === 'official') {
+        if (!validOfficialFact(edition, place, fact, place.sources?.[fact.sourceIndex]?.checkedOn)) issue('officialFact');
+      } else if (!validModel(fact)) issue('factModel');
     }
     const targets = new Set(place.facts.map(({ entityId }) => entityId));
     const [id] = targets;
@@ -127,20 +129,32 @@ export function auditEdition(source, today) {
   if (Object.keys(issues).length) return { date, issues, totals: null, byCategory: {} };
 
   const totals = blankCounts();
+  const originalTotals = blankCounts();
   const byCategory = {};
+  const originalByCategory = {};
   for (const [category, editions] of latest) {
     const counts = blankCounts();
-    for (const edition of editions) countEdition(edition, date, counts);
+    const original = blankCounts();
+    for (const edition of editions) {
+      const active = selectableCards(edition, date);
+      countEdition({ ...edition, questions: active }, date, counts);
+      countEdition({ ...edition, questions: active.filter((card) => card.kind !== 'official') }, date, original);
+    }
     byCategory[category] = counts;
-    for (const key of Object.keys(counts)) totals[key] += counts[key];
+    originalByCategory[category] = original;
+    for (const key of Object.keys(counts)) {
+      totals[key] += counts[key];
+      originalTotals[key] += original[key];
+    }
   }
-  return { date, issues, totals, byCategory };
+  return { date, issues, totals, byCategory, originalTotals, originalByCategory };
 }
 
 const issueNames = {
   edition: '측정판·질문 식별', card: '카드·대상 식별', cardModel: '카드 모델 연결',
   place: '장소 식별', fact: '이유 형식', sources: '주소·공개 근거',
   verifiedReasons: '확인한 이유 수', factModel: '근거 모델 연결', entityLink: '같은 대상 ID 연결',
+  officialCard: '공식 카드 링크와 대상 연결', officialFact: '공식 근거 시점과 측정판 언급 연결',
 };
 
 function print(report) {
@@ -161,6 +175,14 @@ function print(report) {
     분야, '확인 쌍 중 정기 휴관': c.regularClosurePairs, '보류 쌍 중 일정 밖': c.outsidePeriodPairs,
     '보류 쌍 중 일정 미확인': c.unknownPeriodPairs,
   })));
+  if (report.originalTotals.totalPairs !== report.totals.totalPairs) {
+    console.log('기존 비교 카드만 선택한 집계입니다. 공식 안내로 추가한 취향 카드는 제외합니다.');
+    const original = [...Object.entries(report.originalByCategory).map(([code, counts]) => [categories[code], counts]), ['합계', report.originalTotals]];
+    console.table(original.map(([분야, c]) => ({
+      분야, 질문: c.questions, '첫 쌍 확인': c.firstPairVerified, '비교한 쌍': c.eligiblePairs, '확인 쌍': c.verifiedPairs,
+      '확인 질문': c.verifiedQuestions, '고유 질문·장소': c.verifiedQuestionPlaces,
+    })));
+  }
   console.log('공개 카드 조합을 모두 대조한 결과입니다. 실제 사용자 선택률이나 현장 영업률은 별도 자료가 필요합니다.');
 }
 

@@ -2,9 +2,16 @@ const origin = 'https://www.genrank.com';
 const allowed = /^(?:regions|runs|categories\/[a-z0-9-]+\/questions|questions\/[a-z0-9-]+\/results)$/u;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function headerNumber(headers, name) {
+export function headerNumber(headers, name) {
   const value = headers.get(name);
   return typeof value === 'string' && /^\d+$/u.test(value) ? Number(value) : null;
+}
+
+export function officialRequestUrl(route, query = {}) {
+  if (!allowed.test(route)) throw new Error('허용된 GenRank API 경로가 아닙니다.');
+  const url = new URL('/api/v2/' + route, origin);
+  for (const [name, value] of Object.entries({ language: 'ko', ...query })) url.searchParams.set(name, value);
+  return url;
 }
 
 export function createReader({ key, limit, fetcher = fetch, wait = delay }) {
@@ -16,13 +23,11 @@ export function createReader({ key, limit, fetcher = fetch, wait = delay }) {
   let monthRemaining = null;
   let interval = 6700;
   const request = async (route, query = {}) => {
-    if (!allowed.test(route)) throw new Error('허용된 GenRank API 경로가 아닙니다.');
+    const url = officialRequestUrl(route, query);
     if (count >= limit || (dayRemaining !== null && dayRemaining < 2) || (monthRemaining !== null && monthRemaining < 2)) {
       throw new Error('지정한 요청 예산 또는 GenRank 쿼터 보호선에 도달했습니다.');
     }
     if (count) await wait(minRemaining === 0 || minRemaining === 1 ? 61000 : interval);
-    const url = new URL('/api/v2/' + route, origin);
-    for (const [name, value] of Object.entries({ language: 'ko', ...query })) url.searchParams.set(name, value);
     count += 1;
     let response;
     try {
