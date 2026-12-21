@@ -1,0 +1,12 @@
+node_modules/
+.wrangler/
+dist/
+test-results/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+src/data/verified-extensions.json
