@@ -68,3 +68,78 @@ test('혼자 고를 때 함께 검증한 다음 이유를 범위와 고정 조�
   assert.deepEqual(verifiedPartners(edition, { ...initial, allowOther: false }), []);
   assert.deepEqual(verifiedPartners(edition, { ...initial, fixedVenue: '푸른한옥' }), []);
 });
+
+const aliasEdition = {
+  category: 'cafes',
+  questions: [
+    { id: 'coffee-factory', venue: '테라로사 커피공장', entityId: 'factory', reason: '로스팅' },
+    { id: 'another-cafe', venue: '다른 카페', entityId: 'another', reason: '베이커리' },
+  ],
+  places: [
+    {
+      id: 'factory-local', name: '테라로사 커피공장 강릉본점', address: '강릉시 현천길 7', verified: true,
+      sources: [{ url: 'https://example.test/store' }],
+      facts: [
+        { reason: '로스팅', entityId: 'factory' },
+        { reason: '베이커리', entityId: 'factory' },
+      ],
+    },
+  ],
+};
+const aliasIds = ['coffee-factory', 'another-cafe'];
+
+test('같은 판의 대상 ID가 같으면 이름이 달라도 고른 장소를 우선하고 고정을 지킨다', () => {
+  const fallback = {
+    ...aliasEdition.places[0], id: 'alternative', name: '제3의 카페',
+    facts: aliasEdition.places[0].facts.map((fact) => ({ ...fact, entityId: 'alternative' })),
+  };
+  const edition = { ...aliasEdition, places: [fallback, ...aliasEdition.places] };
+  for (const choice of [
+    { ids: aliasIds, allowOther: true },
+    { ids: aliasIds, allowOther: false },
+    { ids: aliasIds, allowOther: true, fixedVenue: '테라로사 커피공장' },
+  ]) {
+    const result = compareChoices(edition, [choice]);
+    assert.equal(result.state, 'verified');
+    assert.equal(result.place.id, 'factory-local');
+    assert.equal(result.isNew, false);
+  }
+});
+
+test('표시 이름이 같아도 선택과 검수의 대상 ID가 다르면 새로운 지점으로 본다', () => {
+  const edition = {
+    ...aliasEdition,
+    places: [{
+      ...aliasEdition.places[0], name: '테라로사 커피공장',
+      facts: aliasEdition.places[0].facts.map((fact) => ({ ...fact, entityId: 'another-factory' })),
+    }],
+  };
+  assert.equal(compareChoices(edition, [{ ids: aliasIds, allowOther: false }]).state, 'unverified');
+  assert.equal(compareChoices(edition, [{ ids: aliasIds, allowOther: true, fixedVenue: '테라로사 커피공장' }]).state, 'unverified');
+  assert.equal(compareChoices(edition, [{ ids: aliasIds, allowOther: true }]).isNew, true);
+});
+
+test('ID를 기록하지 않은 옛 자료에서는 일치하는 표시 이름으로만 후보를 찾는다', () => {
+  const edition = {
+    ...aliasEdition,
+    questions: aliasEdition.questions.map(({ entityId, ...question }) => question),
+    places: [{
+      ...aliasEdition.places[0], name: '테라로사 커피공장',
+      facts: aliasEdition.places[0].facts.map(({ entityId, ...fact }) => fact),
+    }],
+  };
+  assert.equal(compareChoices(edition, [{ ids: aliasIds, allowOther: false }]).isNew, false);
+});
+
+test('친구 둘이 표시 이름이 다른 같은 대상 ID를 고정해도 같은 지점을 유지한다', () => {
+  const [first, second] = aliasEdition.questions;
+  const branchAlias = { ...second, venue: '테라로사 강릉본점', entityId: first.entityId };
+  const edition = { ...aliasEdition, questions: [first, branchAlias] };
+  const choices = [
+    { ids: [first.id], allowOther: false, fixedVenue: first.venue },
+    { ids: [branchAlias.id], allowOther: false, fixedVenue: branchAlias.venue },
+  ];
+  const picked = compareChoices(edition, choices);
+  assert.equal(picked.state, 'verified');
+  assert.equal(picked.isNew, false);
+});

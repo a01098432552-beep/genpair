@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { orderSpotlight } from '../scripts/spotlight.mjs';
+import { orderSpotlight, uniqueReasonCards } from '../scripts/spotlight.mjs';
 
 const card = (id, venue, reason) => ({ id, venue, reason });
 
@@ -31,4 +31,13 @@ test('카드 최대 개수를 적용하기 전에 이후의 다른 이유를 찾
   const selected = orderSpotlight([...same, card('new', '다른 장소', '야외 체험')], 0).slice(0, 18);
   assert.equal(selected[1].id, 'new');
   assert.equal(new Set(selected.map(({ id }) => id)).size, 18);
+});
+
+test('같은 대상과 이유의 별칭 카드, 같은 이름과 이유의 카드 중 먼저 검수한 카드만 남긴다', () => {
+  const reviewed = { ...card('verified', '서울커피 익선점', '한옥'), entityId: 'ikseon' };
+  const alias = { ...card('alias', '서울커피 익선', '한 옥'), entityId: 'ikseon' };
+  const repeatedName = { ...card('name', '서울커피 익선점', '한옥'), entityId: 'other-branch' };
+  const otherReason = { ...card('reason', '서울커피 익선점', '디저트'), entityId: 'ikseon' };
+  const otherPlace = { ...card('place', '서울커피 망원', '한옥'), entityId: 'mangwon' };
+  assert.deepEqual(uniqueReasonCards([reviewed, alias, repeatedName, otherReason, otherPlace]), [reviewed, otherReason, otherPlace]);
 });

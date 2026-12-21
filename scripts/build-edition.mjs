@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { VERIFIED_EDITIONS } from '../src/data/verified.js';
 import { verifyExcerpt } from './proof.mjs';
-import { orderSpotlight } from './spotlight.mjs';
+import { orderSpotlight, uniqueReasonCards } from './spotlight.mjs';
 
 const root = process.argv[2];
 const category = process.argv[3] || 'cafes';
@@ -149,13 +149,11 @@ for (const file of files) {
   const relevant = !curated || curated.week !== data.week_start ? [] : [...(curated.questions || []),
     ...(curated.places || []).flatMap((place) => place.facts.map((fact) => ({ ...fact, venue: place.name })))];
   const rows = responses.flatMap((response) => collectEvidence(response, names.get(response.model_id), slug, data.week_start, relevant));
-  const { questions, places } = curate(slug, data.week_start, rows, responses, names);
-  const reviewedCount = questions.length;
-  const seen = new Set(questions.map(({ venue, reason }) => normalize(venue) + reason));
+  const { questions: reviewed, places } = curate(slug, data.week_start, rows, responses, names);
+  const verifiedCards = uniqueReasonCards(reviewed);
+  const questions = uniqueReasonCards([...verifiedCards, ...rows]);
   const pending = new Map();
   for (const row of rows) {
-    const key = normalize(row.venue) + row.reason;
-    if (!seen.has(key)) { questions.push(row); seen.add(key); }
     const candidate = pending.get(row.entityId) || { id: row.entityId, name: row.venue, facts: [], sources: [], verified: false,
       note: 'AI 답변의 두 설명을 찾았어요. 같은 지점에서 실제로 둘 다 가능한지는 공개 자료에서 확인하지 못했어요.' };
     if (!candidate.facts.some((fact) => fact.reason === row.reason)) candidate.facts.push({ reason: row.reason, model: row.model, modelId: row.modelId, entityId: row.entityId });
@@ -164,7 +162,7 @@ for (const file of files) {
   if (regional) currentRegions.set(slug, { slug, label: region.name_ko, parent: locations.get(region.parent_id)?.name_ko || '', aliases: region.aliases || [], regionId: region.id });
   editions.push({ slug, category, week: data.week_start, question: data.question.slug, questionText: data.question.text,
     version: data.methodology_version, status: 'complete', models: [...names.values()],
-    questions: orderSpotlight(questions, reviewedCount).slice(0, 18),
+    questions: orderSpotlight(questions, verifiedCards.length).slice(0, 18),
     places: [...places, ...[...pending.values()].filter((item) => item.facts.length > 1)] });
 }
 const weeks = new Set(editions.map(({ week }) => week));

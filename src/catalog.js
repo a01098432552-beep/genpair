@@ -63,6 +63,8 @@ export function getEdition(slug, requestedWeek, source = initialData, category =
 }
 
 const phrase = (value) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const siteName = (value) => value.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, ' ');
+const targetId = (value) => typeof value === 'string' && value.trim() ? value.trim() : null;
 
 export function validChoice(edition, body, count) {
   if (!Array.isArray(body?.ids) || body.ids.length !== count) return false;
@@ -97,27 +99,45 @@ export function visitStatus(place, category, today = todayKorea()) {
 }
 
 export function compareChoices(edition, choices, today = todayKorea()) {
-  const selected = choices.flatMap(({ ids }) => ids.map((id) => edition.questions.find((row) => row.id === id)));
+  const grouped = choices.map(({ ids }) => ids.map((id) => edition.questions.find((row) => row.id === id)));
+  const selected = grouped.flat();
   if (selected.length !== 2 || selected.some((item) => !item)) return { state: 'invalid' };
   if (phrase(selected[0].reason) === phrase(selected[1].reason)) return { state: 'duplicate', selected };
   const allowOther = choices.every((choice) => choice.allowOther);
-  const fixed = choices.flatMap((choice) => choice.fixedVenue ? [phrase(choice.fixedVenue)] : []);
-  const initial = new Set(selected.map(({ venue }) => phrase(venue)));
-  const ordered = edition.places.toSorted((a, b) => Number(initial.has(phrase(b.name))) - Number(initial.has(phrase(a.name))));
+  const cardSites = new Map(selected.map((card) => [card, { name: siteName(card.venue), id: targetId(card.entityId) }]));
+  const places = edition.places.map((place) => {
+    const ids = new Set(place.facts.map((fact) => targetId(fact.entityId)).filter(Boolean));
+    return { place, site: { name: siteName(place.name), id: ids.size === 1 ? [...ids][0] : null, conflicting: ids.size > 1 } };
+  });
+  const idsByName = new Map();
+  for (const { name, id } of [...cardSites.values(), ...places.map(({ site }) => site)]) {
+    if (!id) continue;
+    if (!idsByName.has(name)) idsByName.set(name, new Set());
+    idsByName.get(name).add(id);
+  }
+  const sameSite = (site, card) => !site.conflicting && (site.id && card.id
+    ? site.id === card.id : site.name === card.name && (idsByName.get(site.name)?.size || 0) < 2);
+  const fixed = choices.flatMap(({ fixedVenue }, index) => {
+    if (!fixedVenue) return [];
+    const sites = grouped[index].filter(({ venue }) => venue === fixedVenue).map((card) => cardSites.get(card));
+    return [new Set(sites.map(({ id }) => id).filter(Boolean)).size > 1 ? [] : sites];
+  });
+  const initialCards = [...cardSites.values()];
+  const ordered = places.map((entry) => ({ ...entry, initial: initialCards.some((card) => sameSite(entry.site, card)) }))
+    .sort((a, b) => Number(b.initial) - Number(a.initial));
   let pending = null;
   let pendingAvailability = null;
-  for (const place of ordered) {
-    const name = phrase(place.name);
-    if (fixed.some((pinned) => pinned !== name) || (!allowOther && !initial.has(name))) continue;
+  for (const { place, site, initial } of ordered) {
+    if (fixed.some((group) => !group.some((card) => sameSite(site, card))) || (!allowOther && !initial)) continue;
     if (!selected.every(({ reason }) => place.facts.some((fact) => phrase(reason) === phrase(fact.reason)))) continue;
     const availability = visitStatus(place, edition.category, today);
-    if (place.verified && place.address && place.sources?.length
+    if (place.verified && !site.conflicting && place.address && place.sources?.length
       && !['outside-period', 'unknown-period'].includes(availability.state)) {
-      return { state: 'verified', place, selected, availability, isNew: !initial.has(name) };
+      return { state: 'verified', place, selected, availability, isNew: !initial };
     }
     if (!pending) {
       pending = place;
-      pendingAvailability = place.verified ? availability : null;
+      pendingAvailability = place.verified && !site.conflicting ? availability : null;
     }
   }
   return { state: 'unverified', place: pending, selected, availability: pendingAvailability, canExpand: !allowOther && !fixed.length };

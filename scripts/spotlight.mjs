@@ -1,5 +1,19 @@
 const key = (value) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
+export function uniqueReasonCards(cards) {
+  const names = new Set();
+  const targets = new Set();
+  return cards.filter(({ venue, reason, entityId }) => {
+    const why = key(reason);
+    const name = key(venue) + '\0' + why;
+    const target = entityId ? entityId + '\0' + why : null;
+    if (names.has(name) || (target && targets.has(target))) return false;
+    names.add(name);
+    if (target) targets.add(target);
+    return true;
+  });
+}
+
 export function orderSpotlight(cards, reviewedCount) {
   if (cards.length < 2) return cards;
   const [first, second, ...rest] = cards;
