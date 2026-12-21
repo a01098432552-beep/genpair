@@ -1,4 +1,4 @@
-import { categories, compareChoices, getEdition, topicList, topicUrl, validChoice } from './catalog.js';
+import { categories, compareChoices, getEdition, placePages, topicList, topicUrl, validChoice, verifiedPartners } from './catalog.js';
 import { commitRoom, createRoom, getRoom, joinRoom, nextRoomState, presentRoom, renewInvite, roomRole, sessionCookie } from './rooms.js';
 import { appPage, errorPage, publicPage, roomPage } from './views.js';
 
@@ -79,6 +79,11 @@ async function api(request, env, pathname) {
     if (!edition || !validChoice(edition, body.choice, 2)) return problem(422);
     return json(compareChoices(edition, [body.choice]));
   }
+  if (pathname === '/api/suggestions' && body) {
+    const edition = getEdition(body.region, body.week, undefined, body.category);
+    if (!edition || !validChoice(edition, body.choice, 1)) return problem(422);
+    return json(verifiedPartners(edition, body.choice));
+  }
   if (pathname === '/api/rooms' && body) {
     const edition = getEdition(body.region, body.week, undefined, body.category);
     if (!edition || !edition.questions.length) return problem(422);
@@ -124,7 +129,7 @@ function robots(origin) {
 }
 
 function sitemap(origin) {
-  const entries = ['/', '/cases/gimpo', '/brands/gahye', '/brands/limegrass'];
+  const entries = ['/', '/cases/gimpo', '/brands/gahye', '/brands/limegrass', ...placePages().keys()];
   for (const category of Object.keys(categories)) {
     entries.push('/categories/' + category);
     for (const { slug, question } of topicList(category)) entries.push(topicUrl(category, slug), '/questions/' + question);

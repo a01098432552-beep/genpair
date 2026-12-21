@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { VERIFIED_EDITIONS } from '../src/data/verified.js';
 import { verifyExcerpt } from './proof.mjs';
+import { orderSpotlight } from './spotlight.mjs';
 
 const root = process.argv[2];
 const category = process.argv[3] || 'cafes';
@@ -26,13 +27,19 @@ const normalize = (value) => value.normalize('NFKC').toLowerCase().replace(/[^\p
 const stripLinks = (line) => line.replace(/https?:\/\/[^\s)]+/g, '');
 const excluded = (entity) => entity.id.startsWith('ab9ca5af') || normalize(entity.name).includes('룸포원더');
 const tags = [
-  ['연못', /연못/], ['브런치', /브런치/], ['주차', /주차장|주차가|주차\s/], ['책 읽기', /독서|북카페|서가|책 읽/],
+  ['연못', /연못/], ['브런치', /브런치/], ['주차', /주차장|주차가|주차\s/, /(?:인근|근처|근방|주변|공영|유료)\s*(?:유료\s*)?(?:공영\s*)?주차|주차(?:가|는)?\s*(?:불가|어려)/], ['책 읽기', /독서|북카페|서가|책 읽/],
   ['한옥', /한옥/], ['루프탑', /루프탑|루프톱/], ['대나무 숲', /대나무/], ['전망', /오션뷰|바다 뷰|전망|리버뷰|호수 뷰/],
   ['산책', /정원 산책|산책로|산책하기/], ['조용한 자리', /조용하|조용히|조용한|한적/], ['베이커리', /베이커리|소금빵/],
-  ['로스팅', /로스팅|핸드드립|스페셜티/], ['전시', /전시회|전시 공간|갤러리/], ['야외', /야외|테라스/],
+  ['로스팅', /로스팅|핸드드립|스페셜티/], ['전시', /전시회|전시 공간|갤러리/, /(?:갤러리|전시 공간).{0,20}(?:연상|같은|느낌|닮은)|갤러리\s*풍/],
+  ['야외 좌석', /야외\s*(?:좌석|자리|테이블|마당|정원|공간)|테라스/, /야외\s*(?:좌석|자리|테이블).{0,15}(?:이용\s*불가|없음)/],
   ['가족 나들이', /가족|아이와|어린이/], ['체험', /체험|워크숍/], ['사진', /사진|포토존/], ['채식', /채식|비건/],
-  ['해산물', /해산물|해물/], ['한식', /한식|한정식/], ['예약', /예약/], ['단체 모임', /단체석|단체 모임|여럿이/],
+  ['해산물', /해산물|해물/], ['한식', /한식|한정식/], ['단체 모임', /단체석|단체 모임|여럿이/],
 ];
+
+function withoutPlaceName(text, name) {
+  const alphabet = name.normalize('NFKC').match(/[\p{L}\p{N}]/gu);
+  return alphabet?.length ? text.normalize('NFKC').replace(new RegExp(alphabet.join('[^\\p{L}\\p{N}]*'), 'giu'), ' ') : text;
+}
 
 function collectEvidence(response, model, slug, week, relevant) {
   const entities = response.entities.filter((item) => item.name && normalize(item.name).length > 1)
@@ -55,7 +62,8 @@ function collectEvidence(response, model, slug, week, relevant) {
       block.push(stripLinks(next));
     }
     const evidence = block.join(' ').slice(0, 540);
-    const generated = tags.filter(([, pattern]) => pattern.test(evidence)).map(([reason]) => reason);
+    const description = withoutPlaceName(evidence, entity.name);
+    const generated = tags.filter(([, pattern, rejected]) => pattern.test(description) && !rejected?.test(description)).map(([reason]) => reason);
     const custom = relevant.filter((fact) => fact.model === model && normalize(fact.venue) === entity.key
       && (fact.keywords || [fact.reason]).some((keyword) => typeof keyword === 'string' && normalize(keyword).length >= 2
         && normalize(evidence).includes(normalize(keyword)))).map((fact) => fact.reason);
@@ -89,6 +97,7 @@ function curate(slug, week, rows, responses, names) {
     return matchRecord ? [{ ...summary, entityId: matchRecord.entityId, modelId: matchRecord.modelId }] : [];
   });
   const places = curated.places.flatMap((place) => {
+    const { coverageReview, ...summary } = place;
     const facts = place.facts.flatMap((fact) => {
       const { proof, keywords, ...summary } = fact;
       const matchRecord = match(place.name, fact.reason, fact.model, place.entityRef, proof);
@@ -96,9 +105,27 @@ function curate(slug, week, rows, responses, names) {
     });
     const verified = place.verified && place.address && facts.length === place.facts.length
       && new Set(facts.map((fact) => fact.entityId)).size === 1;
-    return facts.length ? [{ ...place, verified: Boolean(verified), facts }] : [];
+    const coverage = verified && coverageReview
+      ? compareCoverage(responses, rows, facts[0].entityId, coverageReview)
+      : null;
+    const entitySlugs = verified ? new Set(responses.flatMap((response) => response.entities.filter((entity) => entity.id === facts[0].entityId
+      && typeof entity.slug === 'string' && entity.slug.length > 0).map((entity) => entity.slug))) : new Set();
+    const entitySlug = entitySlugs.size === 1 ? [...entitySlugs][0] : null;
+    return facts.length ? [{ ...summary, verified: Boolean(verified), facts, ...(coverage ? { coverage } : {}),
+      ...(entitySlug ? { entitySlug } : {}) }] : [];
   });
   return { questions, places };
+}
+
+function compareCoverage(responses, rows, entityId, review) {
+  const count = responses.filter((response) => response.entities.some((entity) => entity.id === entityId)).length;
+  const modelsByReason = Object.keys(review.individualCounts).map((reason) => [
+    reason, new Set(rows.filter((item) => item.entityId === entityId && item.reason === reason).map((item) => item.modelId)),
+  ]);
+  const jointly = responses.filter((response) => modelsByReason.every(([, models]) => models.has(response.model_id))).length;
+  if (responses.length !== review.responses || count !== review.mentions || jointly !== review.together
+    || modelsByReason.some(([reason, models]) => models.size !== review.individualCounts[reason])) return null;
+  return { responses: responses.length, mentions: count, together: jointly, reasons: modelsByReason.map(([reason]) => reason) };
 }
 
 const editions = [];
@@ -123,11 +150,12 @@ for (const file of files) {
     ...(curated.places || []).flatMap((place) => place.facts.map((fact) => ({ ...fact, venue: place.name })))];
   const rows = responses.flatMap((response) => collectEvidence(response, names.get(response.model_id), slug, data.week_start, relevant));
   const { questions, places } = curate(slug, data.week_start, rows, responses, names);
+  const reviewedCount = questions.length;
   const seen = new Set(questions.map(({ venue, reason }) => normalize(venue) + reason));
   const pending = new Map();
   for (const row of rows) {
     const key = normalize(row.venue) + row.reason;
-    if (!seen.has(key) && questions.length < 18) { questions.push(row); seen.add(key); }
+    if (!seen.has(key)) { questions.push(row); seen.add(key); }
     const candidate = pending.get(row.entityId) || { id: row.entityId, name: row.venue, facts: [], sources: [], verified: false,
       note: 'AI 답변의 두 설명을 찾았어요. 같은 지점에서 실제로 둘 다 가능한지는 공개 자료에서 확인하지 못했어요.' };
     if (!candidate.facts.some((fact) => fact.reason === row.reason)) candidate.facts.push({ reason: row.reason, model: row.model, modelId: row.modelId, entityId: row.entityId });
@@ -135,7 +163,8 @@ for (const file of files) {
   }
   if (regional) currentRegions.set(slug, { slug, label: region.name_ko, parent: locations.get(region.parent_id)?.name_ko || '', aliases: region.aliases || [], regionId: region.id });
   editions.push({ slug, category, week: data.week_start, question: data.question.slug, questionText: data.question.text,
-    version: data.methodology_version, status: 'complete', models: [...names.values()], questions,
+    version: data.methodology_version, status: 'complete', models: [...names.values()],
+    questions: orderSpotlight(questions, reviewedCount).slice(0, 18),
     places: [...places, ...[...pending.values()].filter((item) => item.facts.length > 1)] });
 }
 const weeks = new Set(editions.map(({ week }) => week));

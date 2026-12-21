@@ -19,6 +19,20 @@ export function catalog(source = initialData) {
 
 export const topicUrl = (category, slug) => category === 'cafes' ? `/regions/${slug}` : `/topics/${category}/${slug}`;
 export const questionUrl = (slug) => 'https://www.genrank.com/ko-kr/q/' + encodeURIComponent(slug);
+export const placeUrl = (category, slug, id) => `/places/${category}/${slug}/${id}`;
+export const regionLabel = (region) => [region.parent, region.label].filter(Boolean).join(' ');
+
+export function placePages(source = initialData) {
+  const pages = new Map();
+  for (const row of source.editions.toSorted((a, b) => b.week.localeCompare(a.week))) {
+    for (const place of row.places) {
+      if (!place.verified || !place.address || !place.sources.length || !/^[a-z0-9-]+$/u.test(place.id)) continue;
+      const url = placeUrl(row.category, row.slug, place.id);
+      if (!pages.has(url)) pages.set(url, { url, slug: row.slug, category: row.category, id: place.id, week: row.week });
+    }
+  }
+  return pages;
+}
 
 export function topicList(category, source = initialData) {
   const editions = source.editions.filter((item) => item.category === category).toSorted((a, b) => b.week.localeCompare(a.week));
@@ -58,7 +72,31 @@ export function validChoice(edition, body, count) {
     || body.ids.some((id) => edition.questions.find((item) => item.id === id)?.venue === body.fixedVenue);
 }
 
-export function compareChoices(edition, choices, today = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10)) {
+const todayKorea = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+
+export function visitStatus(place, category, today = todayKorea()) {
+  if (place.startsOn && today < place.startsOn) return {
+    state: 'outside-period', timing: 'upcoming', label: '공개 일정 시작 전',
+    detail: `공개된 시작일은 ${place.startsOn}이에요. 방문일 운영은 공식 안내에서 확인해 주세요.`,
+  };
+  if (place.endsOn && today > place.endsOn) return {
+    state: 'outside-period', timing: 'ended', label: '공개 일정 종료',
+    detail: `공개된 일정이 ${place.endsOn}에 끝났어요. 새 일정은 공식 안내에서 확인해 주세요.`,
+  };
+  if (['show', 'culture'].includes(category) && !(place.startsOn && place.endsOn) && !place.openRun) {
+    return { state: 'unknown-period', detail: '운영 날짜를 확인하지 못했어요. 공식 안내에서 최신 일정을 확인해 주세요.' };
+  }
+  const date = new Date(today + 'T00:00:00Z');
+  const weekday = date.getUTCDay();
+  const nth = Math.ceil(date.getUTCDate() / 7);
+  if (place.closedWeekdays?.includes(weekday)
+    || place.closedNthWeekdays?.some((entry) => entry.weekday === weekday && entry.nth === nth)) {
+    return { state: 'regular-closure', detail: place.closureNote || '공식 안내상 오늘은 정기 휴관·휴장일이에요. 최신 공지도 확인해 주세요.' };
+  }
+  return { state: 'check-day', detail: '방문일의 운영, 좌석과 현장 사정은 공식 안내에서 확인해 주세요.' };
+}
+
+export function compareChoices(edition, choices, today = todayKorea()) {
   const selected = choices.flatMap(({ ids }) => ids.map((id) => edition.questions.find((row) => row.id === id)));
   if (selected.length !== 2 || selected.some((item) => !item)) return { state: 'invalid' };
   if (phrase(selected[0].reason) === phrase(selected[1].reason)) return { state: 'duplicate', selected };
@@ -67,20 +105,37 @@ export function compareChoices(edition, choices, today = new Date(Date.now() + 9
   const initial = new Set(selected.map(({ venue }) => phrase(venue)));
   const ordered = edition.places.toSorted((a, b) => Number(initial.has(phrase(b.name))) - Number(initial.has(phrase(a.name))));
   let pending = null;
+  let pendingAvailability = null;
   for (const place of ordered) {
     const name = phrase(place.name);
     if (fixed.some((pinned) => pinned !== name) || (!allowOther && !initial.has(name))) continue;
     if (!selected.every(({ reason }) => place.facts.some((fact) => phrase(reason) === phrase(fact.reason)))) continue;
-    const timed = Boolean(place.startsOn || place.endsOn);
-    const outOfRange = (place.startsOn && today < place.startsOn) || (place.endsOn && today > place.endsOn);
-    const uncertainSchedule = ['show', 'culture'].includes(edition.category) && !timed && !place.openRun;
-    if (place.verified && place.address && place.sources?.length && !outOfRange && !uncertainSchedule) {
-      return { state: 'verified', place, selected, isNew: !initial.has(name) };
+    const availability = visitStatus(place, edition.category, today);
+    if (place.verified && place.address && place.sources?.length
+      && !['outside-period', 'unknown-period'].includes(availability.state)) {
+      return { state: 'verified', place, selected, availability, isNew: !initial.has(name) };
     }
-    pending ??= outOfRange ? { ...place, note: '공개 안내의 진행 기간에 방문일이 포함되지 않아요. 최신 프로그램과 일정을 공식 안내에서 확인해 주세요.' }
-      : uncertainSchedule && place.verified ? { ...place, note: '운영 날짜를 확인하지 못했어요. 아래 공식 안내에서 오늘 운영과 일정이 있는지 확인해 주세요.' } : place;
+    if (!pending) {
+      pending = place;
+      pendingAvailability = place.verified ? availability : null;
+    }
   }
-  return { state: 'unverified', place: pending, selected, canExpand: !allowOther && !fixed.length };
+  return { state: 'unverified', place: pending, selected, availability: pendingAvailability, canExpand: !allowOther && !fixed.length };
+}
+
+export function verifiedPartners(edition, firstChoice) {
+  const [first] = firstChoice.ids;
+  const partners = [];
+  const reasons = new Set();
+  for (const { id, reason, venue } of edition.questions) {
+    const normalized = phrase(reason);
+    if (id === first || reasons.has(normalized)
+      || compareChoices(edition, [{ ...firstChoice, ids: [first, id] }]).state !== 'verified') continue;
+    reasons.add(normalized);
+    partners.push({ id, reason, venue });
+    if (partners.length === 4) break;
+  }
+  return partners;
 }
 
 export function mapsUrl(place) {

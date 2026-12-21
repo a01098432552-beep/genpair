@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareChoices, getEdition } from '../src/catalog.js';
+import { compareChoices, getEdition, visitStatus } from '../src/catalog.js';
 import { verifyExcerpt } from '../scripts/proof.mjs';
 
 const response = {
@@ -41,4 +41,34 @@ test('기간이 만료된 후보와 일정을 모르는 공연은 당일 확정�
   assert.equal(compareChoices({ ...cafe, places: [{ ...place, endsOn: '2026-12-20' }] }, choice, '2026-12-21').state, 'unverified');
   assert.equal(compareChoices({ ...cafe, category: 'show', places: [place] }, choice, '2026-12-21').state, 'unverified');
   assert.equal(compareChoices({ ...cafe, category: 'show', places: [{ ...place, startsOn: '2026-12-20', endsOn: '2026-12-22' }] }, choice, '2026-12-21').state, 'verified');
+});
+
+test('요일 휴관과 매월 셋째 요일은 두 이유의 증거와 별도로 표시한다', () => {
+  const cafe = getEdition('gg-gimpo');
+  const place = cafe.places.find((candidate) => candidate.id === 'gahye');
+  const choice = [{ ids: ['gimpo-pond', 'gimpo-brunch'], allowOther: true }];
+  const themed = { ...place, startsOn: '2026-12-01', endsOn: '2026-12-30', closedWeekdays: [1], closureNote: '매주 월요일 휴관.' };
+  const result = compareChoices({ ...cafe, category: 'culture', places: [themed] }, choice, '2026-12-21');
+  assert.equal(result.state, 'verified');
+  assert.deepEqual(result.availability, { state: 'regular-closure', detail: '매주 월요일 휴관.' });
+  const monthly = { closedNthWeekdays: [{ weekday: 1, nth: 3 }] };
+  assert.equal(visitStatus(monthly, 'camp', '2026-12-21').state, 'regular-closure');
+  assert.equal(visitStatus(monthly, 'camp', '2026-12-07').state, 'check-day');
+  assert.equal(visitStatus(monthly, 'camp', '2026-12-22').state, 'check-day');
+  assert.doesNotMatch(visitStatus(themed, 'culture', '2026-12-22').detail, /월요일 휴관/u);
+});
+
+test('하루 공연의 전날·당일·다음 날을 구분하고 기간 밖에서는 근거와 일정을 따로 보여 준다', () => {
+  const cafe = getEdition('gg-gimpo');
+  const place = cafe.places.find((candidate) => candidate.id === 'gahye');
+  const show = { ...cafe, category: 'show', places: [{ ...place, startsOn: '2026-12-22', endsOn: '2026-12-22' }] };
+  const choice = [{ ids: ['gimpo-pond', 'gimpo-brunch'], allowOther: true }];
+  const upcoming = compareChoices(show, choice, '2026-12-21');
+  assert.equal(upcoming.state, 'unverified');
+  assert.equal(upcoming.availability.timing, 'upcoming');
+  assert.equal(compareChoices(show, choice, '2026-12-22').state, 'verified');
+  const ended = compareChoices(show, choice, '2026-12-23');
+  assert.equal(ended.state, 'unverified');
+  assert.equal(ended.availability.timing, 'ended');
+  assert.deepEqual(ended.place.sources, place.sources);
 });

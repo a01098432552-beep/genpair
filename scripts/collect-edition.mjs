@@ -6,7 +6,7 @@ import publicEdition from '../src/data/published-editions.json' with { type: 'js
 import { createReader } from './genrank-reader.mjs';
 
 const loader = {
-  cafes: ['places-cafes'], camp: ['places-campsites'], dining: ['places-dining', 'places-dining-korean', 'places-dining-western', 'places-dining-japanese', 'places-dining-chinese', 'services-restaurant-brands'],
+  cafes: ['places-cafes'], camp: ['places-campsites'], dining: ['places-dining', 'places-dining-korean', 'places-dining-western', 'places-dining-japanese', 'places-dining-chinese'],
   culture: ['events-cultural', 'places-cultural'], outdoor: ['places-entertainment', 'places-travel-attractions', 'places-travel-beaches', 'places-travel-mountains', 'places-sports'],
   show: ['events-entertainment'],
 };

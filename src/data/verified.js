@@ -45,6 +45,7 @@ export const VERIFIED_EDITIONS = {
         id: 'gahye',
         name: '가혜리',
         entityRef: '8f7a8d2f',
+        coverageReview: { responses: 6, mentions: 5, individualCounts: { 연못: 3, 브런치: 2 }, together: 0 },
         address: '경기도 김포시 대곶면 덕포진로103번길 84',
         verified: true,
         facts: [

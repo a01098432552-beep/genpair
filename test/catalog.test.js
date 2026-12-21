@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { catalog, compareChoices, getEdition, validChoice } from '../src/catalog.js';
+import { catalog, compareChoices, getEdition, validChoice, verifiedPartners } from '../src/catalog.js';
 
 test('김포는 처음 고른 두 장소 안에서 두 이유가 확인되지 않는다', () => {
   const edition = getEdition('gg-gimpo');
@@ -57,4 +57,14 @@ test('같은 이유 하나를 두 이유의 추천으로 바꾸지 않는다', (
     { ids: ['gimpo-pond'], allowOther: true },
   ];
   assert.equal(compareChoices(edition, choices).state, 'duplicate');
+});
+
+test('혼자 고를 때 함께 검증한 다음 이유를 범위와 고정 조건에 맞춰 표시한다', () => {
+  const edition = getEdition('gg-gimpo');
+  const initial = { ids: ['gimpo-pond'], allowOther: true, fixedVenue: null };
+  const duplicate = { id: 'gimpo-other-brunch', reason: '브 런 치', venue: '별도 카페' };
+  const options = { ...edition, questions: [...edition.questions, duplicate] };
+  assert.deepEqual(verifiedPartners(options, initial).filter(({ reason }) => reason.replace(/\s+/gu, '') === '브런치').map(({ id }) => id), ['gimpo-brunch']);
+  assert.deepEqual(verifiedPartners(edition, { ...initial, allowOther: false }), []);
+  assert.deepEqual(verifiedPartners(edition, { ...initial, fixedVenue: '푸른한옥' }), []);
 });

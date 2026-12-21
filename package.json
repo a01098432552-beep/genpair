@@ -7,9 +7,10 @@
     "setup:local": "wrangler d1 migrations apply ROOM_DB --local",
     "build:edition": "node scripts/build-edition.mjs",
     "collect:edition": "node scripts/collect-edition.mjs",
-    "dev": "wrangler dev --ip 127.0.0.1",
+    "dev": "wrangler dev --ip 127.0.0.1 --log-level error",
     "test": "node --test",
-    "build": "wrangler deploy --dry-run --outdir dist"
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "check:production": "node scripts/check-production.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
