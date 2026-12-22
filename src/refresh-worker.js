@@ -55,7 +55,7 @@ export async function refreshLookup(route, query, { key, now, fetcher = fetch })
     const url = officialRequestUrl(route, query);
     const response = await fetcher(url, {
       headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' },
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(12000),
     });
     const minuteLeft = headerNumber(response.headers, 'x-ratelimit-remaining');

@@ -65,9 +65,8 @@ test('공식 완료 주와 한국 날짜의 제한을 확인해 일요일 한도
   assert.equal(targetsForScope('national').length, 40);
   assert.equal(completedWeek({ runs: [completed('national'), { ...completed('regional'), week_start: '2026-02-31' }] }, 'regional'), null);
   const sunday = Date.parse('2026-12-26T15:15:00Z');
-  const reply = await refreshLookup('runs', { scope: 'regional', weeks: 3 }, { key, now: sunday, fetcher: async (url, init) => {
+  const reply = await refreshLookup('runs', { scope: 'regional', weeks: 3 }, { key, now: sunday, fetcher: async (url) => {
     assert.equal(url.origin, 'https://www.genrank.com');
-    assert.equal(init.redirect, 'error');
     assert.equal(url.searchParams.get('language'), 'ko');
     return new Response(null, { status: 429, headers: { ...goodHeaders, 'x-quota-remaining': '0', 'retry-after': '60' } });
   } });
@@ -75,12 +74,31 @@ test('공식 완료 주와 한국 날짜의 제한을 확인해 일요일 한도
   assert.equal(reply.delayUntil, Date.parse('2026-12-27T15:01:05Z'));
 });
 
+test('이동 응답에 완료 데이터가 있어도 새 판을 게시하지 않고 이동 주소를 조회하지 않는다', async (t) => {
+  const db = localDB();
+  t.after(() => db.sqlite.close());
+  const env = { ROOM_DB: db, GENPAIR_REFRESH_ENABLED: 'true', GENRANK_API_KEY: key };
+  const paths = [];
+  await refreshOne(env, { now, fetcher: async (url, { redirect }) => {
+    if (redirect !== 'manual') throw new TypeError('지원하지 않는 이동 처리 방식');
+    paths.push(url.origin + url.pathname);
+    return new Response(JSON.stringify({ runs: [completed(url.searchParams.get('scope'))] }), {
+      status: 307,
+      headers: { ...goodHeaders, location: 'https://redirect.invalid/elsewhere' },
+    });
+  } });
+  assert.deepEqual(paths, ['https://www.genrank.com/api/v2/runs']);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM edition_refresh_jobs').get().count, 0);
+  assert.equal((await liveEdition(db, 'cafes', 'gg-gimpo')).currentWeek, bundledWeek);
+});
+
 test('완료 두 범위를 따로 처리하고 한 질문의 오류 후에도 새 판, 이전 주 표시와 고정된 방을 제공한다', async () => {
   const db = localDB();
   const env = { ROOM_DB: db, GENPAIR_REFRESH_ENABLED: 'true', GENRANK_API_KEY: key };
   const calls = [];
   let name = '새 카페';
-  const fetcher = async (url) => {
+  const fetcher = async (url, { redirect }) => {
+    if (redirect === 'error') throw new TypeError('지원하지 않는 이동 처리 방식');
     calls.push(url.pathname);
     if (url.pathname.endsWith('/runs')) return json({ runs: [completed(url.searchParams.get('scope'))] });
     if (url.pathname.includes(target.question + '/results')) return json(responseBody(name));
