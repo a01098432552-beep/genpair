@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { bundledMeasurement, editionTarget, liveEdition, targetsForScope } from '../src/edition-store.js';
 import { completedWeek, refreshLookup, refreshOne, removeOldRevisions } from '../src/refresh-worker.js';
 import worker from '../src/worker.js';
+import { localDB } from '../test-support/local-db.js';
 import selection from './fixtures/selection.json' with { type: 'json' };
 
 const week = '2026-12-27';
@@ -17,36 +16,6 @@ const goodHeaders = { 'content-type': 'application/json', 'x-ratelimit-limit': '
 const json = (value, header = {}) => new Response(JSON.stringify(value), { headers: { ...goodHeaders, ...header } });
 const target = editionTarget('cafes', 'gg-gimpo');
 const completed = (scope) => ({ scope, status: 'completed', questions_completed: 161, questions_total: 161, week_start: week });
-
-function localDB() {
-  const sqlite = new DatabaseSync(':memory:');
-  const migrations = new URL('../migrations/', import.meta.url);
-  for (const name of readdirSync(migrations).filter((file) => file.endsWith('.sql')).sort()) {
-    sqlite.exec(readFileSync(new URL(name, migrations), 'utf8'));
-  }
-  const prepare = (sql) => ({
-    bind(...values) {
-      const statement = sqlite.prepare(sql);
-      return {
-        async run() { return { meta: { changes: statement.run(...values).changes } }; },
-        async first() { return statement.get(...values) || null; },
-      };
-    },
-  });
-  const batch = async (statements) => {
-    sqlite.exec('BEGIN');
-    try {
-      const result = [];
-      for (const statement of statements) result.push(await statement.run());
-      sqlite.exec('COMMIT');
-      return result;
-    } catch (error) {
-      sqlite.exec('ROLLBACK');
-      throw error;
-    }
-  };
-  return { prepare, batch, sqlite };
-}
 
 function responseBody(venue) {
   return {
@@ -116,6 +85,9 @@ test('완료 두 범위를 따로 처리하고 한 질문의 오류 후에도 �
   const previous = await liveEdition(db, 'cafes', 'gg-yongin');
   assert.equal(fresh.week, week);
   assert.equal(fresh.questions[0].venue, name);
+  assert.equal(fresh.answerDigests, undefined);
+  const publicQuestion = await (await worker.fetch(new Request(origin + '/regions/gg-gimpo'), env)).text();
+  assert.doesNotMatch(publicQuestion, /answerDigests|response_text|local-test-fixture/u);
   assert.equal(previous.week, bundledWeek);
   assert.equal(previous.priorWeek, true);
   assert.equal(previous.currentWeek, week);
@@ -141,7 +113,7 @@ test('완료 두 범위를 따로 처리하고 한 질문의 오류 후에도 �
   db.sqlite.close();
 });
 
-test('답변 검증이 끝난 시각만 갱신하고 같은 주의 홈·지역·질문에 한국시간으로 표시한다', async (t) => {
+test('답변 검증이 끝난 시각만 갱신하고 같은 주의 지역·질문에 한국시간으로 표시한다', async (t) => {
   const db = localDB();
   t.after(() => db.sqlite.close());
   const env = { ROOM_DB: db, GENPAIR_REFRESH_ENABLED: 'true', GENRANK_API_KEY: key };
@@ -173,7 +145,7 @@ test('답변 검증이 끝난 시각만 갱신하고 같은 주의 홈·지역·
   const checked = await home();
   assert.equal(checked.revision, first.revision);
   assert.equal(checked.checkedAt, Date.parse('2026-12-28T10:05:20Z'));
-  for (const path of ['/', '/regions/gg-gimpo', '/questions/' + target.question]) {
+  for (const path of ['/regions/gg-gimpo', '/questions/' + target.question]) {
     const page = await html(path);
     assert.match(page, /AI 답변 1개[\s\S]*GenRank API 확인[\s\S]*2026\. 12\. 28\. 19:05[\s\S]*\(한국 시간\)/u);
     assert.equal([...page.matchAll(/GenRank API 확인/gu)].length, 1);
@@ -193,6 +165,35 @@ test('답변 검증이 끝난 시각만 갱신하고 같은 주의 홈·지역·
   db.sqlite.exec('ALTER TABLE edition_latest DROP COLUMN checked_at');
   assert.equal((await home()).revision, first.revision);
   assert.doesNotMatch(await html('/'), checkedLabel);
+});
+
+test('새 주 갱신이 만든 탐색 요약으로 원본 판본을 읽지 않고 최신 질문을 표시한다', async (t) => {
+  t.mock.method(Date, 'now', () => now);
+  const db = localDB();
+  t.after(() => db.sqlite.close());
+  db.sqlite.prepare('UPDATE edition_refresh_track SET completed_week = ?, next_probe = ?').run(week, now + 86_400_000);
+  db.sqlite.prepare('INSERT INTO edition_refresh_jobs (category, slug, week, ready_at) VALUES (?, ?, ?, ?)')
+    .run(target.category, target.slug, week, now);
+  const data = responseBody('새 주 카페');
+  data.question.text = '새 주 탐색 카드 문구';
+  await refreshOne({ ROOM_DB: db, GENPAIR_REFRESH_ENABLED: 'true', GENRANK_API_KEY: key }, { now, fetcher: async () => json(data) });
+  let snapshotQueries = 0;
+  const counted = { prepare(sql) {
+    if (/\be\.snapshot\b/u.test(sql)) snapshotQueries++;
+    return db.prepare(sql);
+  } };
+  const path = '/?category=cafes&topic=' + encodeURIComponent(target.question);
+  const directory = await worker.fetch(new Request(origin + path), { ROOM_DB: counted });
+  assert.equal(directory.status, 200);
+  const page = await directory.text();
+  assert.ok(page.includes('새 주 탐색 카드 문구'));
+  assert.ok(page.includes('/regions/gg-gimpo'));
+  assert.equal(snapshotQueries, 0);
+
+  db.sqlite.prepare('UPDATE edition_revisions SET explore_summary = NULL WHERE category = ? AND slug = ?').run(target.category, target.slug);
+  const previousStorage = await worker.fetch(new Request(origin + path), { ROOM_DB: counted });
+  assert.equal(await previousStorage.text(), page);
+  assert.equal(snapshotQueries, 1);
 });
 
 test('검증한 묶음 판만 확인 시각을 가지며 다른 판이나 고정 사례에는 전달하지 않는다', async (t) => {

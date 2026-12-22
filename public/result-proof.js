@@ -17,8 +17,24 @@ export function sourceKey(source) {
   return href === '#' ? null : href + '|' + (source.checkedOn || '');
 }
 
+export function formatSourceTitle(value) {
+  return String(value ?? '').replace(/·(?:\s*·)+/gu, '·');
+}
+
+export function addressMarkup(value) {
+  return safe(value).replace(/([^\s]+(?:길|로))\s+(\d+(?:-\d+)?)(?=\s|$)/u, '<span class="address-unit">$1 $2</span>');
+}
+
+export function reviewCountsMarkup({ byReason }) {
+  const rows = Object.entries(byReason).map(([reason, count]) => {
+    const hasFinalConsonant = /[가-힣]$/u.test(reason) && (reason.charCodeAt(reason.length - 1) - 0xac00) % 28 !== 0;
+    return `<li><span>${safe(reason)}${hasFinalConsonant ? '을' : '를'} 말한 답</span><strong>${safe(count)}개</strong></li>`;
+  });
+  return `<ul class="story-counts" aria-label="이 장소의 조건별 답변 수">${rows.join('')}</ul>`;
+}
+
 function publicLink(source) {
-  const name = safe(source.title || source.label || '공개 자료');
+  const name = safe(formatSourceTitle(source.title || source.label || '공개 자료'));
   const date = source.checkedOn ? ` <small>· ${safe(source.checkedOn)} 확인</small>` : '';
   return `<a href="${safeLink(source.url)}" target="_blank" rel="noopener noreferrer">${name} ↗</a>${date}`;
 }

@@ -1,8 +1,13 @@
-import { categories, compareChoices, placePages, topicList, topicUrl, validChoice, verifiedPartners } from './catalog.js';
-import { liveEdition, targetForQuestion } from './edition-store.js';
+import { categories, compareChoices, placePages, todayKorea, topicList, topicUrl, validChoice, verifiedPartners } from './catalog.js';
+import { bundledRoomSnapshot, directoryEditions, legacyRoomEdition, liveEdition, targetForQuestion } from './edition-store.js';
+import { restrictEdition } from './areas.js';
+import { exploreModel } from './explore.js';
 import { refreshOne, removeOldRevisions } from './refresh-worker.js';
 import { commitRoom, createRoom, getRoom, joinRoom, nextRoomState, presentRoom, renewInvite, roomRole, sessionCookie } from './rooms.js';
-import { appPage, errorPage, publicPage, roomPage } from './views.js';
+import { appPage, directoryPage, errorPage, publicPage, roomPage } from './views.js';
+import { explainComparison } from './provenance.js';
+import { comparisonRecord, compareWeeks } from './week-comparison.js';
+import { storyPaths } from './public-stories.js';
 
 const maxPayload = 8192;
 const baseHeaders = {
@@ -79,7 +84,8 @@ async function api(request, env, pathname) {
   if (pathname === '/api/compare' && body) {
     const edition = await editionFromSelection(db, body);
     if (!edition || !validChoice(edition, body.choice, 2)) return problem(422);
-    const result = compareChoices(edition, [body.choice]);
+    const result = { ...explainComparison(edition, compareChoices(edition, [body.choice])),
+      savedComparison: comparisonRecord(edition, [body.choice]) };
     if (result.state === 'verified') return json(result);
     const alternatives = body.choice.ids.flatMap((keepId) => {
       const kept = { ...body.choice, ids: [keepId] };
@@ -89,15 +95,21 @@ async function api(request, env, pathname) {
     });
     return json({ ...result, alternatives });
   }
+  if (pathname === '/api/week-comparison' && body) {
+    const result = await compareWeeks(db, body.saved);
+    return result ? json(result) : problem(422);
+  }
   if (pathname === '/api/suggestions' && body) {
     const edition = await editionFromSelection(db, body);
     if (!edition || !validChoice(edition, body.choice, 1)) return problem(422);
-    return json(verifiedPartners(edition, body.choice));
+    return json(verifiedPartners(edition, body.choice, undefined, { limit: edition.questions.length }));
   }
   if (pathname === '/api/rooms' && body) {
     const edition = await editionFromSelection(db, body);
     if (!edition || !edition.questions.length) return problem(422);
-    const created = await createRoom(db, edition);
+    const snapshot = await bundledRoomSnapshot(edition);
+    if (edition.revision === 'bundled' && !snapshot) return problem(503);
+    const created = await createRoom(db, edition, snapshot);
     if (!created) return json({ error: '초대 요청이 많아요. 1분 뒤 다시 시도해 주세요.' }, 429, { 'Retry-After': '60' });
     const { id, host, invite, expiresAt } = created;
     return json({ id, invitePath: `/room/${id}#${invite}`, expiresAt }, 201,
@@ -139,16 +151,20 @@ async function api(request, env, pathname) {
   return problem(404);
 }
 
-function editionFromSelection(db, body) {
+async function editionFromSelection(db, body) {
   const category = body.category || 'cafes';
   if (!Object.hasOwn(categories, category) || typeof body.region !== 'string'
     || (body.week != null && (typeof body.week !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(body.week)))
     || (body.editionRevision != null && typeof body.editionRevision !== 'string')) return null;
-  return liveEdition(db, category, body.region, { week: body.week, revision: body.editionRevision });
+  const edition = await liveEdition(db, category, body.region, { week: body.week, revision: body.editionRevision });
+  return restrictEdition(edition, body.area);
 }
 
-function editionInRoom(db, room) {
-  return liveEdition(db, room.category, room.region, { week: room.edition, revision: room.edition_revision || 'bundled' });
+async function editionInRoom(db, room) {
+  const { category, region, edition: week, edition_revision: revision } = room;
+  const edition = !revision || revision === 'bundled' ? legacyRoomEdition(category, region, week)
+    : await liveEdition(db, category, region, { week, revision });
+  return restrictEdition(edition, room.area_filter);
 }
 
 function robots(origin) {
@@ -156,7 +172,7 @@ function robots(origin) {
 }
 
 function sitemap(origin) {
-  const entries = ['/', '/cases/gimpo', '/brands/gahye', '/brands/limegrass', ...placePages().keys()];
+  const entries = ['/', ...storyPaths, '/brands/gahye', '/brands/limegrass', ...placePages().keys()];
   for (const category of Object.keys(categories)) {
     entries.push('/categories/' + category);
     for (const { slug, question } of topicList(category)) entries.push(topicUrl(category, slug), '/questions/' + question);
@@ -176,21 +192,26 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const { pathname } = url;
+    const area = url.searchParams.get('area');
     const privatePage = pathname.startsWith('/room/');
     try {
       if (pathname.startsWith('/api/')) return await api(request, env, pathname);
       if (!['GET', 'HEAD'].includes(request.method)) return html(errorPage(404, url), 404, privatePage);
       if (pathname === '/robots.txt') return response(robots(url.origin), 'text/plain; charset=utf-8', 200);
       if (pathname === '/sitemap.xml') return response(sitemap(url.origin), 'application/xml; charset=utf-8', 200);
-      if (pathname === '/') return html(appPage(await liveEdition(env.ROOM_DB, 'cafes', 'gg-gimpo'), url));
+      if (pathname === '/') {
+        const today = todayKorea();
+        const editions = await directoryEditions(env.ROOM_DB, today);
+        return html(directoryPage(exploreModel(editions, url, today), url));
+      }
       const location = pathname.match(/^\/regions\/([a-z0-9-]+)$/u);
       if (location) {
-        const edition = await liveEdition(env.ROOM_DB, 'cafes', location[1]);
+        const edition = restrictEdition(await liveEdition(env.ROOM_DB, 'cafes', location[1]), area);
         return edition ? html(appPage(edition, url)) : html(errorPage(404, url), 404);
       }
       const topic = pathname.match(/^\/topics\/([a-z]+)\/([a-z0-9-]+)$/u);
       if (topic) {
-        const edition = await liveEdition(env.ROOM_DB, topic[1], topic[2]);
+        const edition = restrictEdition(await liveEdition(env.ROOM_DB, topic[1], topic[2]), area);
         return edition ? html(appPage(edition, url)) : html(errorPage(404, url), 404);
       }
       if (privatePage) {
@@ -204,8 +225,10 @@ export default {
       const place = pathname.match(/^\/places\/([a-z]+)\/([a-z0-9-]+)\/([a-z0-9-]+)$/u);
       const question = pathname.match(/^\/questions\/([a-z0-9-]+)$/u);
       const questionTarget = question && targetForQuestion(question[1]);
-      const edition = place ? await liveEdition(env.ROOM_DB, place[1], place[2])
+      const active = place ? await liveEdition(env.ROOM_DB, place[1], place[2])
         : questionTarget ? await liveEdition(env.ROOM_DB, questionTarget.category, questionTarget.slug) : null;
+      const edition = restrictEdition(active, area);
+      if ((place || question) && area !== null && !edition) return html(errorPage(404, url), 404);
       const page = publicPage(url, edition);
       if (page) return html(page);
       return html(errorPage(404, url), 404);

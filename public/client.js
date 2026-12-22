@@ -1,9 +1,14 @@
-import { renderProof, safe, safeLink, sourceKey } from './result-proof.js';
+import { addressMarkup, formatSourceTitle, renderProof, reviewCountsMarkup, safe, safeLink, sourceKey } from './result-proof.js';
+import { refreshSavedConditions, saveOnThisDevice } from './saved-conditions.js';
+import { shareOrCopy } from './share-action.js';
+
+refreshSavedConditions();
 
 const byId = (id) => document.getElementById(id);
 const data = JSON.parse(byId('app-data').textContent);
 const { edition, room, role } = data;
-const editionRequest = edition && { region: edition.slug, category: edition.category, week: edition.week, editionRevision: edition.revision };
+const editionRequest = edition && { region: edition.slug, category: edition.category, week: edition.week,
+  editionRevision: edition.revision, ...(edition.area ? { area: edition.area.id } : {}) };
 const roomEndpoint = room && '/api/rooms/' + room;
 const limit = room ? 1 : 2;
 const chosen = [];
@@ -133,13 +138,37 @@ async function showSuggestions() {
     const matches = await api('/api/suggestions', { ...editionRequest, choice });
     if (revision !== suggestionsRevision) return;
     area.hidden = false;
-    area.innerHTML = matches.length
-      ? `<p>‘${safe(title)}’ · 함께 확인한 취향</p>${matches.map((item) => `<button class="chip" type="button" data-suggest="${safe(item.id)}" title="${safe(item.venue)}">${safe(item.reason)} 추가</button>`).join(' ')}`
-      : '<p>지금 고른 조건과 함께 확인한 취향이 아직 없어요. 다른 카드도 고를 수 있어요.</p>';
+    const intro = document.createElement('p');
+    intro.textContent = matches.length ? `‘${title}’과 함께 확인한 취향 ${matches.length}개`
+      : '지금 고른 조건과 함께 확인한 취향이 아직 없어요. 다른 카드도 고를 수 있어요.';
+    area.replaceChildren(intro);
+    function appendMatches(parent, items) {
+      const row = document.createElement('div');
+      row.className = 'suggested-cards';
+      for (const item of items) {
+        const button = document.createElement('button');
+        button.className = 'chip';
+        button.type = 'button';
+        button.dataset.suggest = item.id;
+        button.title = item.place?.name || item.venue;
+        button.textContent = `${item.reason} 추가`;
+        row.append(button);
+      }
+      parent.append(row);
+    }
+    if (matches.length) appendMatches(area, matches.slice(0, 4));
+    if (matches.length > 4) {
+      const more = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = `함께 확인한 다른 취향 ${matches.length - 4}개`;
+      more.append(summary);
+      appendMatches(more, matches.slice(4));
+      area.append(more);
+    }
   } catch {
     if (revision !== suggestionsRevision) return;
     area.hidden = false;
-    area.innerHTML = '<p>다른 조건을 확인할 수 없어요. 카드에서 계속 골라 보세요.</p>';
+    area.textContent = '다른 조건을 확인할 수 없어요. 카드에서 계속 골라 보세요.';
   }
 }
 
@@ -180,8 +209,7 @@ function resultMarkup(result, { agreed = false, roomDecision = null } = {}) {
   const terminology = edition.category === 'cafes' ? '카페' : '장소';
   const facts = result.evidence || place?.facts.filter((fact) => fact.kind !== 'official' && selected.some(({ reason }) => reason === fact.reason)) || [];
   const evidenceGroups = result.evidenceGroups || selected.map(({ reason }) => facts.filter((fact) => fact.reason === reason));
-  const sameModel = facts.length === 2 && facts.every((fact) => fact.kind !== 'official') && new Set(facts.map((fact) => fact.modelId || fact.model)).size === 1;
-  const kimpoPair = edition.slug === 'gg-gimpo' && selected.some(({ reason }) => reason === '연못') && selected.some(({ reason }) => reason === '브런치');
+  const provenance = result.provenance;
   const proof = renderProof(evidenceGroups, selected.map(({ reason }) => reason), place?.sources || [], edition.sourceUrl);
   const otherSources = new Map();
   for (const source of place?.sources || []) {
@@ -189,61 +217,86 @@ function resultMarkup(result, { agreed = false, roomDecision = null } = {}) {
     if (key && !proof.used.has(key)) otherSources.set(key, source);
   }
   const map = mapFor(place);
+  const areaSuffix = edition.area ? '?area=' + encodeURIComponent(edition.area.id) : '';
+  const more = edition.area ? `/${areaSuffix}&category=${encodeURIComponent(edition.category)}` : `/categories/${edition.category}#verified`;
   const visitAction = { culture: '전시 일정 보기', show: '공연 예매처 보기', camp: '운영 안내 보기' }[edition.category];
   const visitUrl = place?.ticketUrl || place?.sources?.[0]?.url;
+  const canSave = Boolean(result.savedComparison);
+  const decision = verified && roomDecision && !roomDecision.agreed ? `<div id="room-actions">${agreementButtons(place.id, roomDecision.ownVote)}</div>` : '';
+  const originSummary = provenance?.origins?.length ? `<ol class="result-origins" aria-label="처음 고른 장소와 조건">${provenance.origins.map(({ venue, reason, answerModel, publicSource }) =>
+    `<li><span>${safe(venue)}</span><strong>${safe(reason)}</strong><a href="${safeLink(publicSource?.url || provenance.questionUrl)}" target="_blank" rel="noopener noreferrer">${safe(answerModel || '공개 근거')} ↗</a></li>`).join('')}</ol>` : '';
+  const split = provenance?.review?.together === 0 && Object.values(provenance.review.byReason).every((count) => count > 0);
+  const together = provenance?.sharedAnswerModels?.length ? `${safe(provenance.sharedAnswerModels.join(', '))}의 한 답변에서 두 조건의 설명을 확인했어요.` : '';
+  const distinction = provenance?.review ? `<div class="story-finding">${reviewCountsMarkup(provenance.review)}<strong>${split ? '두 답에서 찾은 조합이에요.' : together || 'AI가 소개한 장소의 조건을 공개 안내와 대조했어요.'}</strong><p>
+    이 장소를 소개한 답변 ${safe(provenance.review.mentions)}개 · 두 조건을 함께 설명한 답변 ${safe(provenance.review.together)}개 (${safe(provenance.review.answers)}개 확인)</p></div>`
+    : together ? `<p class="story-finding">${together}</p>` : '';
   return `<article class="result-layout ${verified ? '' : 'pending'}">
-    ${verified && place.image && /^\/art\/[\w-]+\.webp$/u.test(place.image) ? `<img src="${safe(place.image)}" width="900" height="600" alt="">` : ''}
     <div class="result-copy">
       <p class="badge">${badge}</p>
-      <h2>${safe(heading)}</h2>
-      <p>${safe(reasons)}${verified ? ' · ' + (result.isNew ? '다른 ' + terminology + '에서 찾았어요' : '처음 고른 ' + terminology + '예요') : ''}</p>
+      <h2 id="result-title" tabindex="-1">${safe(heading)}</h2>
+      <p>${safe(reasons)}${verified ? ' · ' + (result.isNew ? '범위를 넓혀 찾았어요' : '처음 고른 ' + terminology + '예요') : ''}</p>
       ${!verified && !agreed && place ? `<p>방문 전 다시 확인할 곳 · ${safe(place.name)}</p>` : ''}
-      ${(verified || agreed) && place?.address ? `<p>${safe(place.address)}</p>` : ''}
-      ${verified && kimpoPair && place.coverage?.together === 0 ? `<p class="result-note">이 질문에서 AI ${safe(place.coverage.responses)}종 중 ${safe(place.coverage.mentions)}종이 ${safe(place.name)}를 소개했어요. 이 장소에서 두 조건을 함께 소개한 AI는 없었어요.</p>` : ''}
+      ${(verified || agreed) && place?.address ? `<p>${addressMarkup(place.address)}</p>` : ''}
+      ${decision}<div class="actions story-actions">
+      ${verified && map ? `<a class="primary-button" href="${safeLink(map)}" target="_blank" rel="noopener noreferrer">네이버 지도 보기 ↗</a>` : ''}
+      ${verified && visitAction && visitUrl ? `<a class="outline-button" href="${safeLink(visitUrl)}" target="_blank" rel="noopener noreferrer">${visitAction} ↗</a>` : ''}
+      ${verified && (!room || agreed) ? '<button class="outline-button" type="button" data-copy-result>약속 문구 복사</button><button class="quiet-button" type="button" data-share-result>공유</button>' : ''}
+      ${!verified && !room ? `<button class="outline-button" type="button" data-copy-inquiry>문의 문구 복사</button><a class="quiet-button" href="${safe(more)}">다른 조합 보기</a>` : ''}
+      ${canSave ? '<button class="quiet-button" type="button" data-save-conditions>이 조건 저장</button>' : ''}
+      ${!verified && result.canExpand && !room ? '<button class="primary-button" type="button" data-expand>다른 장소도 보기 →</button>' : ''}</div>
+      <p id="result-status" role="status"></p>
       ${place?.startsOn || place?.endsOn ? `<p class="result-note">공개 일정 ${safe(place.startsOn || '시작일 미확인')} ~ ${safe(place.endsOn || '종료일 미확인')}</p>` : ''}
       ${closedToday ? `<p class="result-note"><strong>오늘 정기 휴관·휴장 안내</strong> · ${safe(availability.detail)}</p>`
-        : availability?.state === 'outside-period' || availability?.state === 'unknown-period' ? `<p class="result-note"><strong>${safe(availability.label || '일정 확인 필요')}</strong> · ${safe(availability.detail)}</p>`
+        : ['outside-period', 'unknown-period', 'venue-review'].includes(availability?.state) ? `<p class="result-note"><strong>${safe(availability.label || '일정 확인 필요')}</strong> · ${safe(availability.detail)}</p>`
         : agreed && !verified ? '<p class="result-note">이미 정한 장소는 그대로예요. 방문 전에 장소 안내를 다시 확인해 주세요.</p>'
         : verified ? '<p class="result-note"><strong>오늘 운영은 별도 확인</strong></p>' : ''}
       ${roomDecision?.proposal ? agreementProposalMarkup(roomDecision) : ''}
       ${room && !verified ? roomSuggestionsMarkup(roomDecision) : ''}
-      ${sameModel ? '<p class="result-note">두 조건의 관련 문구가 같은 AI 답변에 있어요.</p>' : ''}
+      <details class="result-evidence" open><summary>근거와 원문</summary>${originSummary}${distinction}
+      ${provenance?.destinationModels?.length ? `<p class="result-note">이 장소를 소개한 답변 · ${safe(provenance.destinationModels.join(', '))}</p>` : ''}
+      ${verified && provenance?.conditions?.length ? `<ul class="result-conditions">${provenance.conditions.map(({ reason, answerModels, publicSources }) => `<li><strong>${safe(reason)}</strong><span>${safe((provenance.reasonModels?.[reason] || answerModels).join(', ') || '공개 시설 안내')}${publicSources.length && answerModels.length ? ' · 공개 안내로 대조' : ''}</span></li>`).join('')}</ul>` : ''}
       ${proof.rows ? `<ul class="proof-list">${proof.rows}</ul>${proof.common}` : ''}
-      <p class="result-note">${result.incompatible ? '<strong>이 장소에서는 두 조건을 함께 이용할 수 없어요.</strong> ' : ''}${safe(place?.note || (duplicate ? '원하는 것이 하나 겹쳐요. 두 가지를 비교하려면 하나를 바꿔 보세요.' : '고른 조건을 유지하면서 다른 장소를 살펴보거나, 조건 하나를 바꿔 보세요.'))}</p>
+      <p class="result-note">${result.incompatible ? '<strong>' + safe(place?.conditionCaution ? '이 장소에서 두 조건을 함께 이용할 수 있는지 확인하지 못했어요.' : '이 장소에서는 두 조건을 함께 이용할 수 없어요.') + '</strong> ' : ''}${safe(place?.conditionCaution || place?.note || (duplicate ? '원하는 것이 하나 겹쳐요. 두 가지를 비교하려면 하나를 바꿔 보세요.' : '고른 조건을 유지하면서 다른 장소를 살펴보거나, 조건 하나를 바꿔 보세요.'))}</p>
       ${!verified ? `<ul class="proof-list">${selected.map((item) => {
+        const local = edition.area && edition.places.find((entry) => entry.facts.some(({ entityId }) => entityId === item.entityId));
         const query = ['cafes', 'camp'].includes(edition.category) ? edition.region.label + ' ' + item.venue : item.venue;
-        const search = 'https://map.naver.com/p/search/' + encodeURIComponent(query);
+        const search = mapFor(local) || 'https://map.naver.com/p/search/' + encodeURIComponent(query);
         const official = item.kind === 'official';
         return `<li><strong>${safe(item.venue)}</strong> · ${safe(item.reason)}<p><a href="${safeLink(official ? item.source?.url : edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">${safe(official ? '공개 자료' : item.model + ' 원문')} ↗</a> · <a href="${safeLink(search)}" target="_blank" rel="noopener noreferrer">지도에서 이름 검색 ↗</a></p></li>`;
-      }).join('')}</ul>` : ''}
+      }).join('')}</ul>` : ''}</details>
       <div class="actions">
-      ${visitAction && visitUrl ? `<a class="primary-button" href="${safeLink(visitUrl)}" target="_blank" rel="noopener noreferrer">${visitAction} ↗</a>` : ''}
-      ${verified && map ? `<a class="${visitAction && visitUrl ? 'outline-button' : 'primary-button'}" href="${safeLink(map)}" target="_blank" rel="noopener noreferrer">네이버 지도 보기 ↗</a>` : ''}
-      ${verified && (!room || agreed) ? '<button class="outline-button" type="button" data-copy-result>약속 문구 복사</button><button class="quiet-button" type="button" data-save-result>최근 약속에 남기기</button>' : ''}
+      ${verified && (!room || agreed) ? '<button class="quiet-button" type="button" data-save-result>최근 약속에 남기기</button>' : ''}
       ${verified && !room ? '<button class="quiet-button" type="button" data-restart>다시 고르기</button>' : ''}
-      ${!verified ? `<button class="outline-button" type="button" data-copy-inquiry>문의 문구 복사</button>${room ? '' : selected.map((item) => `<button class="quiet-button" type="button" data-keep="${safe(item.id)}">${safe(item.reason)}만 남기기</button>`).join('')}<a class="quiet-button" href="/categories/${safe(edition.category)}#verified">다른 조합 보기</a>` : ''}
-      ${!verified && result.canExpand && !room ? '<button class="primary-button" type="button" data-expand>다른 장소도 보기 →</button>' : ''}
+      ${!verified ? room ? `<button class="outline-button" type="button" data-copy-inquiry>문의 문구 복사</button><a class="quiet-button" href="${safe(more)}">다른 조합 보기</a>`
+        : selected.map((item) => `<button class="quiet-button" type="button" data-keep="${safe(item.id)}">${safe(item.reason)}만 남기기</button>`).join('') : ''}
       </div>
       ${result.alternatives?.length ? `<div class="solution solo-alternatives"><h3>한 가지는 그대로 두고 찾아보기</h3>
         ${result.alternatives.map(({ keepId, matches }) => `<div><p>‘${safe(option(keepId)?.reason)}’ 유지</p>
         <div class="actions">${matches.map(({ id, reason, place: matched }) => `<button class="chip" type="button" data-keep-and-add="${safe(keepId)}" data-new-reason="${safe(id)}">${safe(reason)} 추가 · ${safe(matched.name)}</button>`).join('')}</div></div>`).join('')}</div>` : ''}
-      ${otherSources.size ? `<details open><summary>장소 안내 확인하기</summary><ul>${[...otherSources.values()].map((source) => `<li><a href="${safeLink(source.url)}" target="_blank" rel="noopener noreferrer">${safe(source.title || source.label)} ↗</a> <span>${safe(source.detail)}</span></li>`).join('')}</ul></details>` : ''}
+      ${otherSources.size ? `<details open><summary>장소 안내 확인하기</summary><ul>${[...otherSources.values()].map((source) => `<li><a href="${safeLink(source.url)}" target="_blank" rel="noopener noreferrer">${safe(formatSourceTitle(source.title || source.label))} ↗</a> <span>${safe(source.detail)}</span></li>`).join('')}</ul></details>` : ''}
       <p class="result-note"><strong>출처: GenRank.com</strong> · ${safe(edition.week)} 측정 주 · <a href="${safeLink(edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">질문과 AI 원답 ↗</a>
-      ${verified && /^[a-z0-9-]+$/u.test(place.id) ? ` · <a href="/places/${safe(edition.category)}/${safe(edition.slug)}/${safe(place.id)}">이 장소의 공개 근거</a>` : ''}</p>
-      <p id="result-status" role="status"></p>
+      ${verified && /^[a-z0-9-]+$/u.test(place.id) ? ` · <a href="/places/${safe(edition.category)}/${safe(edition.slug)}/${safe(place.id + areaSuffix)}">이 장소의 공개 근거</a>` : ''}</p>
     </div>
   </article>`;
 }
 
 const mapFor = (place) => place?.address ? 'https://map.naver.com/p/search/' + encodeURIComponent([place.address, place.name].join(' ')) : '';
 
-function showResult(result, { focus = false, agreed = false, roomDecision = null } = {}) {
+function showResult(result, { agreed = false, roomDecision = null } = {}) {
   lastResult = result;
   const section = byId('result');
   if (section) {
+    const keepHeadingFocus = document.activeElement === byId('result-title');
     section.innerHTML = resultMarkup(result, { agreed, roomDecision });
-    if (focus && result) section.focus();
+    if (keepHeadingFocus) byId('result-title')?.focus({ preventScroll: true });
   }
+}
+
+function focusResult() {
+  const title = byId('result-title');
+  if (!title) return;
+  title.focus({ preventScroll: true });
+  byId('result').scrollIntoView({ block: 'start' });
 }
 
 function restoreChoice(choice) {
@@ -281,8 +334,6 @@ function drawRoomDecision(view) {
   const result = edited && !view.agreed ? null : view.result;
   showResult(result, { agreed: view.agreed, roomDecision: edited ? null : view });
   byId('room-result-jump').hidden = !result;
-  byId('room-actions').innerHTML = !edited && view.result?.state === 'verified' && !view.agreed
-    ? agreementButtons(view.result.place.id, view.ownVote) : '';
 }
 
 function agreementButtons(placeId, vote, replacement = false) {
@@ -368,7 +419,7 @@ async function applyRoomSuggestion() {
     const view = await api(roomEndpoint, { action: 'apply-suggestion', revision, suggestion });
     closeRoomProposal();
     updateRoom(view, true);
-    if (view.result?.state === 'verified') byId('result').focus();
+    if (view.result?.state === 'verified') focusResult();
     else message('내 범위를 넓혔어요. 친구의 선택을 기다려요.', true);
   } catch (error) {
     if ([404, 409, 422].includes(error.status)) {
@@ -408,7 +459,6 @@ function endRoom() {
   clearInterval(pollHandle);
   closeRoomProposal();
   showResult(null);
-  byId('room-actions')?.replaceChildren();
   byId('room-invite')?.replaceChildren();
   for (const element of document.querySelectorAll('#room-result-jump, .workspace, .mobile-action')) element.hidden = true;
 }
@@ -431,6 +481,7 @@ async function refreshRoom() {
 async function compare() {
   if (chosen.length !== limit || pending || (room && !roomView)) return;
   const choice = selection();
+  let moveToResult = false;
   pending = true;
   renderSelection();
   message('고른 조건과 장소를 확인하고 있어요…');
@@ -448,10 +499,11 @@ async function compare() {
         }
         updateRoom(await api(roomEndpoint, { action: 'choose', revision: latest.revision, choice }));
       }
-      if (roomView?.result && !roomDraftChanged()) byId('result').focus();
+      moveToResult = Boolean(roomView?.result && !roomDraftChanged());
     } else {
       const result = await api('/api/compare', { ...editionRequest, choice });
-      showResult(result, { focus: true });
+      showResult(result);
+      moveToResult = true;
     }
     message('');
   } catch (error) {
@@ -460,6 +512,7 @@ async function compare() {
   } finally {
     pending = false;
     renderSelection();
+    if (moveToResult) focusResult();
   }
 }
 
@@ -530,6 +583,13 @@ document.addEventListener('click', async (event) => {
     chosen.splice(0, chosen.length, props.keepAndAdd, props.newReason);
     draftEdited();
     return compare();
+  }
+  if (props.findChoice && room) {
+    const choice = button(props.findChoice);
+    const containing = choice?.closest('details');
+    if (containing) containing.open = true;
+    choice?.focus();
+    return;
   }
   if (props.choice) return choose(props.choice);
   if (props.suggest) return choose(props.suggest);
@@ -630,11 +690,18 @@ document.addEventListener('click', async (event) => {
     const status = byId('result-status');
     if (status) status.textContent = copied ? '문의 문구를 복사했어요.' : text;
   }
-  if (('copyResult' in props || 'saveResult' in props) && lastResult?.state === 'verified') {
+  if ('saveConditions' in props && lastResult?.savedComparison) {
+    const status = byId('result-status');
+    if (status) status.textContent = saveOnThisDevice(lastResult.savedComparison) ? '이 기기에 조건을 저장했어요.' : '이 기기에 저장할 수 없어요.';
+  }
+  if (('copyResult' in props || 'saveResult' in props || 'shareResult' in props) && lastResult?.state === 'verified') {
     const { place, selected } = lastResult;
     const reasons = selected.map(({ reason }) => reason).join(' · ');
     const text = [`${place.name}에서 만날까?`, reasons, place.address, mapFor(place)].filter(Boolean).join('\n');
-    if ('copyResult' in props) {
+    if ('shareResult' in props) {
+      const status = byId('result-status');
+      if (status) status.textContent = await shareOrCopy({ title: place.name, text });
+    } else if ('copyResult' in props) {
       const copied = await copy(text);
       const status = byId('result-status');
       if (status) status.textContent = copied ? '약속 문구를 복사했어요.' : text;

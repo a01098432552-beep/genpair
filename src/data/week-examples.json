@@ -1,0 +1,150 @@
+{
+  "comparedOn": "2026-12-22",
+  "scenarios": [
+    {
+      "slug": "cheonan",
+      "label": "천안",
+      "question": "places-cafes--cheonan",
+      "choices": [
+        [
+          "마젠타",
+          "야외 좌석"
+        ],
+        [
+          "마리스커피",
+          "전망"
+        ]
+      ],
+      "timeline": [
+        {
+          "week": "2026-12-13",
+          "version": "7.1",
+          "places": []
+        },
+        {
+          "week": "2026-12-20",
+          "version": "7.2",
+          "places": [
+            {
+              "id": "c5ddbe74-7058-46b5-b6fe-d67f2d41fc15",
+              "name": "커피볶는 토아빈",
+              "address": "충청남도 천안시 서북구 망향로 1094-22",
+              "sources": [
+                {
+                  "url": "https://access.visitkorea.or.kr/food/detail.do?cotId=1f077e0b-6bc0-4540-a6df-0718ff697c1e",
+                  "title": "한국관광공사 열린관광 · 토아빈",
+                  "checkedOn": "2026-12-22"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "added": [
+        "커피볶는 토아빈"
+      ]
+    },
+    {
+      "slug": "gg-yongin",
+      "label": "용인",
+      "question": "places-cafes--gg-yongin",
+      "choices": [
+        [
+          "리앤호이스",
+          "가족 나들이"
+        ],
+        [
+          "라임그라스",
+          "베이커리"
+        ]
+      ],
+      "timeline": [
+        {
+          "week": "2026-12-13",
+          "version": "7.1",
+          "places": [
+            {
+              "id": "33a5373b-5a98-4e19-bac0-8395e559eb12",
+              "name": "어로프 슬라이스피스",
+              "address": "경기도 용인시 처인구 백령로 47",
+              "sources": [
+                {
+                  "url": "https://korean.visitkorea.or.kr/detail/ms_detail.do?cotid=8bf2fc4a-76d6-4aa7-b490-58e712906455",
+                  "title": "한국관광공사 · 어 로프 슬라이스 피스",
+                  "checkedOn": "2026-12-22"
+                }
+              ]
+            },
+            {
+              "id": "9a3e10dc-f92c-41bd-8168-261d8125cc51",
+              "name": "타임투비",
+              "address": "경기도 용인시 수지구 성복1로 279-14",
+              "sources": [
+                {
+                  "url": "https://www.daangn.com/kr/local-profile/%ED%83%80%EC%9E%84%ED%88%AC%EB%B9%84-3ta6syvkcjpb/",
+                  "title": "타임투비 · 사업자 매장 안내 · · 업체 등록 정보(검색에서 확인)",
+                  "checkedOn": "2026-12-22"
+                },
+                {
+                  "url": "https://korean.visitkorea.or.kr/detail/ms_detail.do?cotid=7bc0d310-3b29-4c8a-a218-c3ef1a0ec25c",
+                  "title": "한국관광공사 · 타임투비",
+                  "checkedOn": "2026-12-22"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "week": "2026-12-20",
+          "version": "7.2",
+          "places": [
+            {
+              "id": "9851dbcc-e22d-4dde-a5bf-f9911942b9f8",
+              "name": "SETT",
+              "address": "경기도 용인시 수지구 고기로 437",
+              "sources": [
+                {
+                  "url": "https://www.daangn.com/kr/local-profile/sett-4sai432x1q5q/",
+                  "title": "SETT · 고기동 매장 소개 · · 업체 등록 정보(검색에서 확인)",
+                  "checkedOn": "2026-12-22"
+                }
+              ]
+            },
+            {
+              "id": "33a5373b-5a98-4e19-bac0-8395e559eb12",
+              "name": "어로프 슬라이스피스",
+              "address": "경기도 용인시 처인구 백령로 47",
+              "sources": [
+                {
+                  "url": "https://korean.visitkorea.or.kr/detail/ms_detail.do?cotid=8bf2fc4a-76d6-4aa7-b490-58e712906455",
+                  "title": "한국관광공사 · 어 로프 슬라이스 피스",
+                  "checkedOn": "2026-12-22"
+                }
+              ]
+            },
+            {
+              "id": "9a3e10dc-f92c-41bd-8168-261d8125cc51",
+              "name": "타임투비",
+              "address": "경기도 용인시 수지구 성복1로 279-14",
+              "sources": [
+                {
+                  "url": "https://www.daangn.com/kr/local-profile/%ED%83%80%EC%9E%84%ED%88%AC%EB%B9%84-3ta6syvkcjpb/",
+                  "title": "타임투비 · 사업자 매장 안내 · · 업체 등록 정보(검색에서 확인)",
+                  "checkedOn": "2026-12-22"
+                },
+                {
+                  "url": "https://korean.visitkorea.or.kr/detail/ms_detail.do?cotid=7bc0d310-3b29-4c8a-a218-c3ef1a0ec25c",
+                  "title": "한국관광공사 · 타임투비",
+                  "checkedOn": "2026-12-22"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "added": [
+        "SETT"
+      ]
+    }
+  ]
+}

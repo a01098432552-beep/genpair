@@ -1,5 +1,6 @@
 import { WEEK } from './data/verified.js';
 import initialData from './data/published-editions.json' with { type: 'json' };
+import { siteUnderReview } from './data/venue-reviews.js';
 
 const fallbackRegions = [
   { slug: 'gg-gimpo', label: '김포시', parent: '경기도' },
@@ -10,6 +11,8 @@ const fallbackRegions = [
 export const categories = {
   cafes: '카페', dining: '맛집', culture: '전시·문화', outdoor: '나들이', show: '공연', camp: '캠핑',
 };
+const regionalCategories = new Set(['cafes', 'camp']);
+export const regionalCategory = (category) => regionalCategories.has(category);
 
 export function catalog(source = initialData) {
   const regions = source.regions.length ? source.regions : fallbackRegions;
@@ -58,10 +61,12 @@ export function getEdition(slug, requestedWeek, source = initialData, category =
     slug,
     category,
     question,
+    ...(measured?.questionId ? { questionId: measured.questionId } : {}),
     questionText: measured?.questionText || '',
     week: measured?.week || source.latestWeek || WEEK,
     version: measured?.version || '',
     sourceUrl: questionUrl(question),
+    ...(measured?.measuredDigest ? { measuredDigest: measured.measuredDigest } : {}),
     status: measured?.status || 'waiting',
     models: measured?.models || [],
     questions: measured?.questions || [],
@@ -107,6 +112,12 @@ export function validOfficialCard(edition, card, today) {
     && place.sources[fact.sourceIndex].url === card.source.url));
 }
 
+function currentPlaceCard(edition, card, today = todayKorea()) {
+  const site = edition.places.find((place) => place.verificationExpiresOn
+    && place.facts.some((fact) => fact.entityId === card.entityId));
+  return !site || visitStatus(site, edition.category, today).state !== 'outside-period';
+}
+
 function candidateEvidence(edition, place, facts, today) {
   const ai = new Map();
   const official = new Map();
@@ -121,6 +132,7 @@ export function selectableCards(edition, today) {
   const key = (card) => [targetId(card.entityId) || siteName(card.venue), phrase(card.reason)].join('|');
   const listed = new Set(edition.questions.filter(({ kind }) => kind !== 'official').map(key));
   return edition.questions.filter((card) => {
+    if (!currentPlaceCard(edition, card, today)) return false;
     if (card.kind !== 'official') return true;
     const identity = key(card);
     if (listed.has(identity) || !validOfficialCard(edition, card, today)) return false;
@@ -132,13 +144,28 @@ export function selectableCards(edition, today) {
 export function validChoice(edition, body, count, today) {
   if (!Array.isArray(body?.ids) || body.ids.length !== count) return false;
   if (new Set(body.ids).size !== count || !body.ids.every((id) => edition.questions.some((item) =>
-    item.id === id && (item.kind !== 'official' || selectableCards(edition, today).includes(item))))) return false;
+    item.id === id && currentPlaceCard(edition, item, today) && (item.kind !== 'official' || selectableCards(edition, today).includes(item))))) return false;
   if (typeof body.allowOther !== 'boolean') return false;
   return body.fixedVenue == null
     || body.ids.some((id) => edition.questions.find((item) => item.id === id)?.venue === body.fixedVenue);
 }
 
 export const todayKorea = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+
+export function placeAtDate(place, today = todayKorea()) {
+  if (!place.evidenceUpdate) return place;
+  const { evidenceUpdate, ...original } = place;
+  if (today < evidenceUpdate.checkedOn) return original;
+  const offset = original.sources.length;
+  return { ...original,
+    sources: [...original.sources, ...evidenceUpdate.sources],
+    facts: [...original.facts, ...evidenceUpdate.facts.map((fact) => ({ ...fact, sourceIndex: offset + fact.sourceIndex }))],
+    ...(evidenceUpdate.incompatibleReasons?.length ? {
+      incompatibleReasons: [...(original.incompatibleReasons || []), ...evidenceUpdate.incompatibleReasons],
+      conditionCaution: evidenceUpdate.caution,
+    } : {}),
+  };
+}
 
 function incompatibleReasons(place, reasons) {
   return place.incompatibleReasons?.some((pair) => {
@@ -149,6 +176,10 @@ function incompatibleReasons(place, reasons) {
 }
 
 export function visitStatus(place, category, today = todayKorea()) {
+  for (const { entityId } of place.facts || []) {
+    const review = siteUnderReview(entityId, today);
+    if (review) return { state: 'venue-review', label: '영업 정보 확인 중', detail: review.detail };
+  }
   if (place.startsOn && today < place.startsOn) return {
     state: 'outside-period', timing: 'upcoming', label: '공개 일정 시작 전',
     detail: `공개된 시작일은 ${place.startsOn}이에요. 방문일 운영은 공식 안내에서 확인해 주세요.`,
@@ -156,6 +187,10 @@ export function visitStatus(place, category, today = todayKorea()) {
   if (place.endsOn && today > place.endsOn) return {
     state: 'outside-period', timing: 'ended', label: '공개 일정 종료',
     detail: `공개된 일정이 ${place.endsOn}에 끝났어요. 새 일정은 공식 안내에서 확인해 주세요.`,
+  };
+  if (place.verificationExpiresOn && today > place.verificationExpiresOn) return {
+    state: 'outside-period', timing: 'ended', label: '근거 확인 기한 경과',
+    detail: '이번 시즌의 공개 근거를 다시 확인해 주세요.',
   };
   if (['show', 'culture'].includes(category) && !(place.startsOn && place.endsOn) && !place.openRun) {
     return { state: 'unknown-period', detail: '운영 날짜를 확인하지 못했어요. 공식 안내에서 최신 일정을 확인해 주세요.' };
@@ -170,15 +205,38 @@ export function visitStatus(place, category, today = todayKorea()) {
   return { state: 'check-day', detail: '방문일의 운영, 좌석과 현장 사정은 공식 안내에서 확인해 주세요.' };
 }
 
-export function compareChoices(edition, choices, today = todayKorea(), { onlyPlaceId } = {}) {
+export function availablePlaceReasons(edition, place, today) {
+  if (!place.verified || visitStatus(place, edition.category, today).state !== 'check-day') return [];
+  const groups = new Map();
+  for (const fact of place.facts) {
+    const reason = phrase(fact.reason);
+    const related = groups.get(reason) || [];
+    related.push(fact);
+    groups.set(reason, related);
+  }
+  return [...groups].filter(([, facts]) => candidateEvidence(edition, place, facts, today).length).map(([reason]) => reason);
+}
+
+export function hasCompatibleReasons(place, reasons) {
+  for (let left = 0; left < reasons.length - 1; left++) {
+    for (let right = left + 1; right < reasons.length; right++) {
+      if (!incompatibleReasons(place, [reasons[left], reasons[right]])) return true;
+    }
+  }
+  return false;
+}
+
+export function compareChoices(edition, choices, today = todayKorea(), { onlyPlaceId, listPlaces = false } = {}) {
   const grouped = choices.map(({ ids }) => ids.map((id) => edition.questions.find((row) => row.id === id)));
   const selected = grouped.flat();
-  if (selected.length !== 2 || selected.some((item) => !item || (item.kind === 'official' && !validOfficialCard(edition, item, today)))) return { state: 'invalid' };
+  if (selected.length !== 2 || selected.some((item) => !item || !currentPlaceCard(edition, item, today)
+    || (item.kind === 'official' && !validOfficialCard(edition, item, today)))) return { state: 'invalid' };
   const reasons = selected.map(({ reason }) => phrase(reason));
   if (reasons[0] === reasons[1]) return { state: 'duplicate', selected };
   const allowOther = choices.every((choice) => choice.allowOther);
   const cardSites = new Map(selected.map((card) => [card, { name: siteName(card.venue), id: targetId(card.entityId) }]));
-  const places = edition.places.map((place) => {
+  const places = edition.places.map((entry) => {
+    const place = placeAtDate(entry, today);
     const ids = new Set(place.facts.map((fact) => targetId(fact.entityId)).filter(Boolean));
     return { place, site: { name: siteName(place.name), id: ids.size === 1 ? [...ids][0] : null, conflicting: ids.size > 1 } };
   });
@@ -202,6 +260,7 @@ export function compareChoices(edition, choices, today = todayKorea(), { onlyPla
   let pendingAvailability = null;
   let pendingConflict = false;
   let regularClosure = null;
+  const candidates = [];
   for (const { place, site, initial } of ordered) {
     if (onlyPlaceId && place.id !== onlyPlaceId) continue;
     if (fixed.some((group) => !group.some((card) => sameSite(site, card))) || (!allowOther && !initial)) continue;
@@ -210,11 +269,12 @@ export function compareChoices(edition, choices, today = todayKorea(), { onlyPla
     const availability = visitStatus(place, edition.category, today);
     const incompatible = incompatibleReasons(place, reasons);
     if (place.verified && !site.conflicting && place.address && place.sources?.length
-      && !incompatible && !['outside-period', 'unknown-period'].includes(availability.state)) {
+      && !incompatible && !['outside-period', 'unknown-period', 'venue-review'].includes(availability.state)) {
       const evidenceGroups = matching.map((facts) => candidateEvidence(edition, place, facts, today));
       if (evidenceGroups.every((facts) => facts.length)) {
         const verified = { state: 'verified', place, selected, evidence: evidenceGroups.map(([fact]) => fact),
           evidenceGroups, availability, isNew: !initial };
+        if (listPlaces) { candidates.push(verified); continue; }
         if (availability.state !== 'regular-closure') return verified;
         regularClosure ??= verified;
         continue;
@@ -226,6 +286,7 @@ export function compareChoices(edition, choices, today = todayKorea(), { onlyPla
       pendingConflict = Boolean(incompatible);
     }
   }
+  if (listPlaces) return { candidates };
   return regularClosure || {
     state: 'unverified', place: pending, selected, availability: pendingAvailability,
     incompatible: pendingConflict, canExpand: !allowOther && !fixed.length,
@@ -234,7 +295,7 @@ export function compareChoices(edition, choices, today = todayKorea(), { onlyPla
 
 export function startingPair(edition, { allowOther = true, today = todayKorea(), preferred } = {}) {
   const places = edition.places.filter((place) => place.verified && place.address && place.sources?.length
-    && visitStatus(place, edition.category, today).state === 'check-day');
+    && visitStatus(place, edition.category, today).state === 'check-day').map((place) => placeAtDate(place, today));
   if (!places.length) return null;
   const cards = selectableCards(edition, today);
   const byId = new Map(cards.map((card) => [card.id, card]));
@@ -281,13 +342,45 @@ export function startingPair(edition, { allowOther = true, today = todayKorea(),
   return null;
 }
 
-function matchingCards(edition, originalId, otherId, today, compare) {
+export function roomSpotlight(edition, today = todayKorea()) {
+  const cards = selectableCards(edition, today);
+  const results = new Map();
+  function fits(a, b) {
+    const key = [a.id, b.id].sort().join('|');
+    if (!results.has(key)) {
+      const result = compareChoices(edition, [{ ids: [a.id], allowOther: false }, { ids: [b.id], allowOther: false }], today);
+      results.set(key, result.state === 'verified' && result.availability.state === 'check-day');
+    }
+    return results.get(key);
+  }
+  const first = cards.slice(0, 2);
+  const initial = first.length === 2 && fits(...first) ? first
+    : startingPair(edition, { allowOther: false, today })?.map((id) => cards.find((card) => card.id === id));
+  if (!initial) return [];
+  const selected = [...initial];
+  const reasons = new Set(selected.map((card) => phrase(card.reason)));
+  const sites = new Set(selected.map((card) => targetId(card.entityId) || siteName(card.venue)));
+  while (selected.length < 4) {
+    const best = cards.filter((card) => !reasons.has(phrase(card.reason))).map((card) => ({
+      card, matches: selected.filter((current) => fits(current, card)).length,
+      newSite: !sites.has(targetId(card.entityId) || siteName(card.venue)),
+    })).filter(({ matches }) => matches > 0).sort((a, b) => b.matches - a.matches || Number(b.newSite) - Number(a.newSite))[0];
+    if (!best) break;
+    selected.push(best.card);
+    reasons.add(phrase(best.card.reason));
+    sites.add(targetId(best.card.entityId) || siteName(best.card.venue));
+  }
+  return selected.map(({ id }) => id);
+}
+
+function matchingCards(edition, originalId, otherId, today, compare, limit = 4) {
   const original = edition.questions.find(({ id }) => id === originalId);
   const other = edition.questions.find(({ id }) => id === otherId);
   if (!original || !other) return [];
   const otherReason = phrase(other.reason);
   const supported = new Set();
-  for (const place of edition.places) {
+  for (const entry of edition.places) {
+    const place = placeAtDate(entry, today);
     if (place.verified && place.facts.some((fact) => phrase(fact.reason) === otherReason)
       && visitStatus(place, edition.category, today).state === 'check-day') {
       for (const fact of place.facts) supported.add(phrase(fact.reason));
@@ -303,14 +396,14 @@ function matchingCards(edition, originalId, otherId, today, compare) {
     if (result?.state !== 'verified' || result.availability.state !== 'check-day') continue;
     reasons.add(normalized);
     matches.push({ id, reason, venue, place: { id: result.place.id, name: result.place.name } });
-    if (matches.length === 4) break;
+    if (matches.length >= limit) break;
   }
   return matches;
 }
 
-export function verifiedPartners(edition, firstChoice, today = todayKorea()) {
+export function verifiedPartners(edition, firstChoice, today = todayKorea(), { limit = 4 } = {}) {
   const [first] = firstChoice.ids;
-  return matchingCards(edition, first, first, today, (id) => compareChoices(edition, [{ ...firstChoice, ids: [first, id] }], today));
+  return matchingCards(edition, first, first, today, (id) => compareChoices(edition, [{ ...firstChoice, ids: [first, id] }], today), limit);
 }
 
 export function verifiedReplacements(edition, ownChoice, otherChoice, today = todayKorea()) {

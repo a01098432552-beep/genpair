@@ -1,5 +1,10 @@
-import { catalog, categories, getEdition, mapsUrl, placePages, placeUrl, publicEvidenceSource, regionLabel, selectableCards, startingPair, topicList, topicUrl, validOfficialFact, visitStatus } from './catalog.js';
+import { catalog, categories, getEdition, mapsUrl, placeAtDate, placePages, placeUrl, publicEvidenceSource, questionUrl, regionLabel, regionalCategory, roomSpotlight, selectableCards, startingPair, topicList, topicUrl, validOfficialFact, visitStatus } from './catalog.js';
 import { normalize } from './edition-evidence.js';
+import { exploreMarkup } from './explore-view.js';
+import { exploreUrl } from './explore.js';
+import { formatSourceTitle } from '../public/result-proof.js';
+import { comparisonStory, weeksStory } from './public-stories.js';
+import { sourceCreditLink } from './source-credit.js';
 
 export const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (character) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
@@ -8,6 +13,14 @@ const serialize = (value) => JSON.stringify(value).replace(/[<>&]/g, (v) =>
 const arrow = '<span aria-hidden="true">↗</span>';
 const pin = '<svg viewBox="0 0 24 24" fill="none" width="16" height="16" aria-hidden="true"><path d="M18 10c0 4-6 9-6 9s-6-5-6-9a6 6 0 1 1 12 0Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="10" r="1.8" stroke="currentColor" stroke-width="1.8"/></svg>';
 const topicImages = { cafes: 'gimpo-together', dining: 'dining', culture: 'culture', outdoor: 'outdoor', camp: 'camp', show: 'show' };
+const categoryDescriptions = {
+  cafes: '가고 싶은 지역을 고르고 브런치, 연못, 조용한 자리처럼 두 취향을 함께 확인할 수 있는 카페를 찾으세요.',
+  dining: '먹고 싶은 메뉴와 모임 조건을 함께 골라 맛집을 찾으세요. 주소, 예약과 이용 조건의 공개 안내를 확인할 수 있어요.',
+  culture: '가족 나들이, 상설전시와 관람 조건을 함께 고르세요. 박물관과 전시의 공식 일정과 예약 근거를 연결합니다.',
+  outdoor: '아이와 갈 곳, 산책이나 비 오는 날의 나들이를 찾아보세요. 원하는 지역과 두 가지 조건을 함께 확인할 수 있어요.',
+  show: '공연 장르와 관람 조건을 함께 고르세요. 확인 가능한 공연의 공식 예매처와 공연 기간을 찾을 수 있어요.',
+  camp: '캠핑 지역과 필요한 두 시설을 고르세요. 지점별 이용 근거, 정기 휴장과 공개된 운영 기간을 확인할 수 있어요.',
+};
 const illustrationFallbacks = {
   cafes: ['roastery', 'gimpo-brunch', 'gimpo-together'],
   dining: ['dining', 'dining-western', 'dining-hanok'],
@@ -61,31 +74,40 @@ const inferredDetails = new Set([
   'AI 답변에서 관련 문구를 찾았어요. 방문 조건은 공개 자료를 더 확인해야 해요.',
 ]);
 const ogImage = (category, image) => /^\/art\/[\w-]+\.webp$/u.test(image || '') ? image : '/art/' + (topicImages[category] || topicImages.cafes) + '.webp';
-const regional = (category) => ['cafes', 'camp'].includes(category);
+const questionImage = (edition) => getEdition(edition.slug, undefined, undefined, edition.category)?.status === 'complete'
+  ? `/og/questions/${edition.category}/${edition.slug}.jpg` : ogImage(edition.category, edition.questions[0]?.image);
+const regional = regionalCategory;
+const areaSuffix = (edition) => edition.area ? '?area=' + encodeURIComponent(edition.area.id) : '';
+const scopedTopic = (edition) => topicUrl(edition.category, edition.slug) + areaSuffix(edition);
+const areaLine = (edition) => edition.area ? `<p class="question-scope"><span>${regional(edition.category) ? '지역 질문' : '전국 질문'}</span> <strong>${escape(edition.area.label)} 소재</strong></p>` : '';
 const visitBadge = (status) => status.label || (status.state === 'regular-closure' ? '오늘 정기 휴관·휴장 안내' : '');
 
-function head(url, title, description, { image = '/art/gimpo-together.webp', privatePage = false, interactive = false } = {}) {
+function head(url, title, description, { image = '/art/gimpo-together.webp', privatePage = false, interactive = false, exploring = false, story = false } = {}) {
   const canonical = url.origin + url.pathname;
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${escape(title)}</title><meta name="description" content="${escape(description)}">
-    <meta name="theme-color" content="#f8faf6">
+    <meta name="theme-color" content="#ffffff">
     ${privatePage ? '<meta name="robots" content="noindex,nofollow">' : `<link rel="canonical" href="${escape(canonical)}">
     <meta property="og:type" content="website"><meta property="og:site_name" content="젠페어 GenPair">
     <meta property="og:title" content="${escape(title)}"><meta property="og:description" content="${escape(description)}">
     <meta property="og:url" content="${escape(canonical)}"><meta property="og:image" content="${escape(url.origin + image)}">`}
-    <link rel="stylesheet" href="/style.css"><link rel="icon" href="/genpair-mini.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/explore.css"><link rel="stylesheet" href="/story.css"><link rel="icon" href="/genpair-mini.svg" type="image/svg+xml">
     ${interactive ? '<script type="module" src="/client.js"></script>' : ''}
+    ${exploring ? '<script type="module" src="/explore-ui.js"></script>' : ''}
+    ${story ? '<script type="module" src="/story-actions.js"></script>' : ''}
     </head><body><a class="skip" href="#main">본문으로 건너뛰기</a>`;
 }
 
-function header(edition, actions) {
+function header(edition, actions, home = false) {
+  const areaSearch = edition?.area && exploreUrl({ area: edition.area.id, category: edition.category });
   return `<header class="site-header"><div class="shell header-row">
     <a class="wordmark" href="/"><img src="/genpair-wordmark.svg" width="496" height="90" alt="젠페어 GenPair 홈"></a>
     ${actions ? `<nav aria-label="시작 메뉴">
-    <button class="region-button" id="region-open" type="button">${pin}<span class="region-name">${escape(['cafes', 'camp'].includes(edition.category) ? edition.region.label : '전국 주제')}</span> <span aria-hidden="true">▾</span></button>
+    ${areaSearch ? `<a class="region-button" href="${escape(areaSearch)}">${pin}<span class="region-name">${escape(edition.area.label)}</span></a>`
+      : `<button class="region-button" id="region-open" type="button">${pin}<span class="region-name">${escape(regional(edition.category) ? edition.region.label : '전국 주제')}</span> <span aria-hidden="true">▾</span></button>`}
     <button class="outline-button friend-button" id="create-room" type="button">친구 초대</button>
-    </nav>` : '<a class="text-action" href="/">홈에서 조건 고르기</a>'}
+    </nav>` : home ? '' : '<a class="text-action" href="/">홈에서 조건 고르기</a>'}
     </div></header>`;
 }
 
@@ -135,7 +157,7 @@ function topics(active) {
 function card(row, index) {
   const detail = inferredDetails.has(row.detail) ? '' : row.detail;
   const official = row.kind === 'official';
-  const sourceText = official ? row.source?.label || row.source?.title : row.model + ' 원문';
+  const sourceText = official ? formatSourceTitle(row.source?.label || row.source?.title) : row.model + ' 원문';
   return `<article class="choice-card${row.image ? '' : ' choice-card-compact'}" data-card>
     <button class="choice-button" type="button" data-choice="${escape(row.id)}" aria-pressed="false">
       ${row.image ? `<img src="${escape(row.image)}" alt="" width="900" height="600"${index > 1 ? ' loading="lazy"' : ''}>` : ''}
@@ -149,17 +171,19 @@ function card(row, index) {
   </article>`;
 }
 
-function illustratedChoices(edition) {
+function illustratedChoices(edition, recommended) {
   const used = new Set();
-  const spotlightImages = new Set(edition.questions.slice(0, 2).map(({ image }) => image).filter(Boolean));
+  const active = selectableCards(edition);
+  const front = new Set(recommended.length ? recommended : active.slice(0, 2).map(({ id }) => id));
+  const spotlightImages = new Set(active.filter(({ id }) => front.has(id)).map(({ image }) => image).filter(Boolean));
   const available = illustrationFallbacks[edition.category] || illustrationFallbacks.cafes;
   const themes = reasonIllustrations[edition.category] || [];
-  return selectableCards(edition).map((row, index) => {
+  return active.map((row) => {
     let image = row.image && !used.has(row.image) ? row.image : '';
-    if (!image && index < 2) {
+    if (!image && front.has(row.id)) {
       const matching = themes.filter(([pattern]) => pattern.test(row.reason)).flatMap(([, names]) => names);
       image = [...matching, ...available].map((name) => `/art/${name}.webp`)
-        .find((path) => !used.has(path) && !spotlightImages.has(path));
+        .find((path) => !used.has(path) && !spotlightImages.has(path)) || (recommended.length ? ogImage(edition.category) : '');
     }
     if (image) used.add(image);
     return { ...row, image, sourceUrl: edition.sourceUrl };
@@ -176,10 +200,16 @@ function starterLabel(first, second) {
 
 function controls(edition, room = false) {
   const cafe = edition.category === 'cafes';
-  const items = illustratedChoices(edition);
+  const recommended = room ? roomSpotlight(edition) : [];
+  const items = illustratedChoices(edition, recommended);
   const hasCards = items.length > 0;
-  const spotlight = items.slice(0, 2);
-  const rest = items.slice(2);
+  const spotlight = recommended.length ? recommended.map((id) => items.find((card) => card.id === id)) : items.slice(0, 2);
+  const shown = new Set(spotlight.map(({ id }) => id));
+  const rest = items.filter(({ id }) => !shown.has(id));
+  const exampleCards = room && edition.slug === 'gg-gimpo' && edition.category === 'cafes'
+    ? ['gimpo-pond', 'gimpo-brunch'].map((id) => items.find((item) => item.id === id)) : [];
+  const example = exampleCards.length === 2 && exampleCards.every(Boolean) ? `<details class="room-example-cards"><summary>김포 예시에서 본 카드 찾기</summary>
+    <div class="actions">${exampleCards.map(({ id, venue, reason }) => `<button type="button" class="outline-button" data-find-choice="${escape(id)}">${escape(venue)} · ${escape(reason)}</button>`).join('')}</div></details>` : '';
   const starters = room ? [] : ['others', 'initial'].flatMap((scope) => {
     const ids = startingPair(edition, { allowOther: scope === 'others' });
     if (!ids) return [];
@@ -188,10 +218,10 @@ function controls(edition, room = false) {
   });
   return `<div class="workspace">
   <section class="reasons" aria-label="고를 수 있는 조건">
-  ${hasCards ? `<div class="card-grid">${spotlight.map(card).join('')}</div><p class="illustration-note">삽화는 주제 예시예요. 실제 모습과 방문 조건은 장소 안내에서 확인해 주세요.</p>` :
+  ${room ? '' : '<div id="suggestions" class="suggestions" aria-live="polite" hidden></div>'}
+  ${hasCards ? `${example}${recommended.length ? '<p class="room-suggestion-label">고른 곳에서 맞는 짝이 있는 취향</p>' : ''}<div class="card-grid${recommended.length ? ' room-spotlight' : ''}">${spotlight.map(card).join('')}</div><p class="illustration-note">삽화는 주제 예시예요. 실제 모습과 방문 조건은 장소 안내에서 확인해 주세요.</p>` :
     `<div class="notice"><h2>${edition.status === 'waiting' ? '이번 주 답변을 준비 중이에요' : '고를 수 있는 조건을 아직 확인하지 못했어요'}</h2><p>GenRank 공개 질문에서 AI가 소개한 장소를 볼 수 있어요.</p><a href="${escape(edition.sourceUrl)}">GenRank 질문 보기 ${arrow}</a></div>`}
   ${starters.length ? `<div id="starter">${starters.join('')}</div>` : ''}
-  ${room ? '' : '<div id="suggestions" class="suggestions" aria-live="polite" hidden></div>'}
   ${rest.length ? `<details class="more-reasons"><summary>다른 취향 보기 (${rest.length})</summary><div class="card-grid additional-cards">${rest.map((row, index) => card(row, index + 2)).join('')}</div></details>` : ''}
   </section>
   <aside class="selection-panel" aria-labelledby="selection-heading">
@@ -226,28 +256,36 @@ function apiCheckLine(edition) {
 
 function sourceLine(edition, showCheck = true) {
   const checked = showCheck ? apiCheckLine(edition) : '';
-  return `<p class="source-line"><strong>출처: GenRank.com</strong><span>${escape(edition.week)} 측정 주${weekNote(edition)}</span>${checked ? answerCount(edition) : ''}<a href="${escape(edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">질문·AI 답변 원문 ${arrow}</a>${checked}</p>`;
+  return `<p class="source-line"><strong class="source-credit">출처: GenRank.com</strong><span>${escape(edition.week)} 측정 주${weekNote(edition)}</span>${checked ? answerCount(edition) : ''}<a href="${escape(edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">질문·AI 답변 원문 ${arrow}</a>${checked}</p>`;
+}
+
+export function directoryPage(model, url) {
+  return head(url, '지역과 주제 둘러보기 | 젠페어', '지역과 주제에 맞는 젠페어 질문과 확인한 장소를 찾아보세요.', { exploring: true })
+    + header(null, false, true) + `<main class="shell" id="main">${exploreMarkup(model, escape)}</main>${footer()}</body></html>`;
 }
 
 export function appPage(edition, url) {
   const first = url.pathname === '/';
   const cafe = edition.category === 'cafes';
   const placeLabel = regionLabel(edition.region);
-  const title = first ? '젠페어 GenPair — 두 취향이 만나는 카페' : `${placeLabel} · ${categories[edition.category]} | 젠페어`;
-  const descr = regional(edition.category) ? `${placeLabel}에서 하고 싶은 두 가지를 고르면, 같은 장소에서 즐길 수 있는지 GenRank 공개 답변과 방문 근거에서 확인해요.`
-    : `‘${edition.questionText}’라는 질문의 GenRank 공개 답변을 보고 두 조건이 같은 곳에서 맞는지 확인해요.`;
-  return head(url, title, descr, { interactive: true, image: ogImage(edition.category, edition.questions[0]?.image) }) +
-    header(edition, true) + `<main class="shell" id="main">${topics(edition.category)}<section class="intro">
-      <h1>${cafe ? '두 취향이 만나는 카페' : escape(edition.questionText || edition.region.label)}</h1>
+  const subject = edition.questionText || `${placeLabel} ${categories[edition.category]}`;
+  const title = first ? '젠페어 GenPair — 두 취향이 만나는 카페' : `${subject}${edition.area ? ` · ${edition.area.label} 소재` : ''} | 젠페어`;
+  const descr = `‘${subject}’의 GenRank 답변에서 두 취향을 골라${edition.area ? ` ${edition.area.label} 소재` : ''} 같은 장소에서 즐길 수 있는지 확인하세요.`;
+  const heading = cafe ? '두 취향이 만나는 카페' : escape(edition.questionText || edition.region.label);
+  return head(url, title, descr, { interactive: true, image: edition.status === 'complete' ? questionImage(edition) : ogImage(edition.category, edition.questions[0]?.image) }) +
+    header(edition, true) + `<main class="shell" id="main">${edition.area ? '' : topics(edition.category)}<section class="intro">
+      <h1>${heading}</h1>${areaLine(edition)}
       <p>하고 싶은 두 가지를 골라 보세요.<br class="small-only"> 한 곳에서 둘 다 즐길 수 있는지 찾아볼게요.</p>
       </section>
-      <p class="source-kicker"><a href="${escape(edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">출처: GenRank.com ${arrow}</a><span>${escape(edition.week.slice(5).replace('-', '월 '))}일 주${weekNote(edition)}</span>${answerCount(edition)}${apiCheckLine(edition)}</p>
+      ${edition.area ? `<div class="scope-actions"><a href="${escape(topicUrl(edition.category, edition.slug))}">지역 제한 풀기</a><a href="/?area=${escape(encodeURIComponent(edition.area.id))}&amp;category=${escape(edition.category)}">다른 주제 보기</a></div>` : ''}
+      <p class="source-kicker"><a class="source-credit" href="${escape(edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">출처: GenRank.com ${arrow}</a><span>${escape(edition.week.slice(5).replace('-', '월 '))}일 주${weekNote(edition)}</span>${answerCount(edition)}${apiCheckLine(edition)}</p>
       ${controls(edition)}
       <div id="result" tabindex="-1" aria-live="polite"></div>
       ${sourceLine(edition, false)}
+      <section class="saved-conditions" data-saved-conditions hidden aria-label="저장한 조건"></section>
       <section id="recent" class="recent" hidden aria-label="최근 약속"></section>
       <noscript><p>조건을 고르려면 JavaScript를 켜 주세요. <a href="/cases/gimpo">실제 김포 사례 보기</a></p></noscript>
-      </main>${regionDialog(edition)}
+      </main>${edition.area ? '' : regionDialog(edition)}
       <dialog id="invite-dialog" aria-labelledby="invite-title"><div class="dialog-content"><div class="split"><h2 id="invite-title">친구와 고르기</h2><button class="quiet-button" id="invite-close" type="button">닫기</button></div><p>각자 하나씩 골라요. 둘 다 선택한 뒤에만 서로의 취향이 보여요.</p><p>두 사람 모두 다른 ${cafe ? '카페' : '곳'}도 좋다고 하면, 두 취향을 함께 확인할 수 있는 다른 곳도 찾아요.</p><button class="primary-button" id="invite-confirm" type="button">비공개 방 만들기</button><p id="invite-error" role="status"></p></div></dialog>
       <script type="application/json" id="app-data">${serialize({ edition })}</script>
       ${footer()}</body></html>`;
@@ -258,12 +296,12 @@ export function roomPage(id, edition, role, url, roomRevision) {
   const content = !role
     ? '<p>친구가 함께 갈 곳을 고르는 방에 초대했어요. 각자 조건을 하나씩 고르면 서로의 선택을 볼 수 있어요. 초대 링크는 처음 한 번만 쓸 수 있어요.</p><div class="actions"><button class="primary-button" id="join-room" type="button">참여할게요</button><a class="outline-button" href="/">참여하지 않을래요</a></div><p id="room-status" role="status"></p>'
     : !edition ? `<p id="room-status" role="status">이 방의 선택 화면을 열 수 없어요. 초대 링크는 여기서 철회할 수 있어요.</p><div class="room-management">${revoke}</div>`
-    : `<p>${escape(edition.region.label)} · ${escape(edition.week)} 측정 주</p>
+    : `<p>${escape(edition.region.label)} · ${escape(edition.week)} 측정 주</p>${areaLine(edition)}
       <div class="room-banner" id="room-invite"></div><p id="room-status" role="status"></p>
       <a class="text-action" id="room-result-jump" href="#result" hidden>결과와 다음 방법 보기 ↓</a>
       ${controls(edition, true)}
       <div id="result" tabindex="-1" aria-live="polite"></div>
-      <div id="room-actions"></div>
+      <section class="saved-conditions" data-saved-conditions hidden aria-label="저장한 조건"></section>
       <dialog id="room-change" aria-labelledby="room-change-title"><div class="dialog-content" id="room-change-content"></div></dialog>
       ${sourceLine(edition)}
       <div class="room-management">${role === 'owner' ? revoke : '<a class="text-action" href="/">홈으로</a>'}<p>방은 만든 뒤 72시간 동안 열려 있어요.</p></div>`;
@@ -275,7 +313,7 @@ export function roomPage(id, edition, role, url, roomRevision) {
 const infoPage = (url, title, copy, body, image) => head(url, `${title} | 젠페어`, copy, { image }) + header(null, false) +
   `<main class="shell resource" id="main"><h1>${escape(title)}</h1><p class="resource-intro">${escape(copy)}</p>${body}<div class="actions"><a class="primary-button" href="/">조건 두 가지 골라 보기 →</a></div></main>${footer()}</body></html>`;
 
-const sourceName = (source) => source.title || source.label;
+const sourceName = (source) => formatSourceTitle(source.title || source.label);
 const sourceList = (place) => `<ul>${place.sources.filter(publicEvidenceSource).map((source) => `<li><a href="${escape(source.url)}" target="_blank" rel="noopener noreferrer">${escape(sourceName(source))} ${arrow}</a> <span>${escape(source.detail)}</span></li>`).join('')}</ul>`;
 
 function factList(edition, place) {
@@ -298,40 +336,50 @@ function factList(edition, place) {
 
 export function publicPage(url, activeEdition) {
   const path = url.pathname;
+  const story = path === '/cases/changes' ? weeksStory(escape) : comparisonStory(path, escape);
+  if (story) return head(url, `${story.title} | 젠페어`, story.copy, { image: '/og' + path + '.jpg', story: true }) + header(null, false)
+    + `<main class="shell story" id="main">${story.placeName ? '' : `<header class="story-heading"><h1>${escape(story.title)}</h1><p>${escape(story.copy)}</p></header>`}${story.body}</main>${footer()}</body></html>`;
   if (path.startsWith('/places/')) {
     const active = activeEdition?.places.find(({ id, verified }) => verified
       && placeUrl(activeEdition.category, activeEdition.slug, id) === path);
-    const item = active ? null : placePages().get(path);
+    if (activeEdition?.area && !active) return null;
+    const publicItem = placePages().get(path);
+    const item = active ? null : publicItem;
     if (!active && !item) return null;
     const bundled = item && getEdition(item.slug, item.week, undefined, item.category);
     const older = Boolean(item && activeEdition && (activeEdition.revision !== 'bundled' || activeEdition.priorWeek));
     const edition = activeEdition && active ? activeEdition : {
       ...bundled, priorWeek: older && activeEdition.currentWeek > bundled.week, currentWeek: activeEdition?.currentWeek,
     };
-    const place = active || edition.places.find((candidate) => candidate.id === item.id);
-    if (!place) return null;
+    const entry = active || edition.places.find((candidate) => candidate.id === item.id);
+    if (!entry) return null;
+    const place = placeAtDate(entry);
     const label = regional(edition.category) ? regionLabel(edition.region) : categories[edition.category];
     const question = edition.questionText.trim() || label;
     const heading = `${place.name} · ${question}`;
     const reasons = [...new Map(place.facts.map((fact) => [normalize(fact.reason), fact.reason])).values()].join(' · ');
-    const copy = `‘${question}’의 GenRank 답변에 나온 ${place.name}의 ${reasons}와 주소를 AI 답변과 공개 자료에서 살펴보세요.`;
     const official = place.ticketUrl || place.sources[0]?.url;
     const festivalLink = { culture: '전시 일정 보기', show: '공연 예매처 보기', camp: '운영 안내 보기' }[edition.category];
     const access = visitStatus(place, edition.category);
+    const copy = access.state === 'venue-review' ? `‘${question}’의 GenRank 답변에 나온 ${place.name}의 주소와 근거 기록입니다. 현재 영업 정보를 다시 확인하고 있어 새 약속 후보에서는 보류합니다.`
+      : `‘${question}’의 GenRank 답변에 나온 ${place.name}의 ${reasons}와 주소를 AI 답변과 공개 자료에서 살펴보세요.`;
+    const recorded = publicItem && getEdition(publicItem.slug, publicItem.week, undefined, publicItem.category)
+      .places.find(({ id }) => id === publicItem.id);
+    const shareImage = recorded?.name === place.name && recorded?.address === place.address ? '/og' + path + '.jpg' : ogImage(edition.category, place.image);
     const sameModel = place.facts.length === 2 && place.facts.every((fact) => fact.kind !== 'official')
       && new Set(place.facts.map((fact) => fact.modelId || fact.model)).size === 1;
     return infoPage(url, heading, copy, `<img class="resource-art" src="${escape(ogImage(edition.category, place.image))}" alt="" width="900" height="600">
       ${older ? '<p><strong>이전 판에서 확인한 장소입니다.</strong> 현재 선택에서 다시 확인할 수 있는지는 질문에서 확인해 주세요.</p>' : ''}
-      <p>${escape(place.address)}</p><div class="actions"><a class="outline-button" href="${escape(mapsUrl(place))}">네이버 지도 보기 ${arrow}</a>
-      ${festivalLink && official ? `<a class="outline-button" href="${escape(official)}">${festivalLink} ${arrow}</a>` : ''}</div>
+      ${areaLine(edition)}<p>${escape(place.address)}</p><div class="actions"><a class="outline-button" href="${escape(mapsUrl(place))}">네이버 지도 보기 ${arrow}</a>
+      ${festivalLink && official && access.state !== 'venue-review' ? `<a class="outline-button" href="${escape(official)}">${festivalLink} ${arrow}</a>` : ''}</div>
       ${place.startsOn || place.endsOn ? `<p>공식 일정 ${escape(place.startsOn || '시작일 미확인')} ~ ${escape(place.endsOn || '종료일 미확인')}</p>` : ''}
       <p><strong>${escape(visitBadge(access) || '오늘 운영은 별도 확인')}</strong> · ${escape(access.detail)}</p>
       <h2>취향별 근거</h2>${sameModel ? '<p>두 취향은 같은 AI의 답변에서 확인했어요.</p>' : ''}${factList(edition, place)}
-      <h2>공개 근거</h2>${sourceList(place)}<p>${escape(place.note)}</p>${sourceLine(edition)}
-      <a href="/questions/${escape(edition.question)}">측정 질문 보기</a>
+      <h2>공개 근거</h2>${sourceList(place)}<p>${escape(place.note)}</p>${place.conditionCaution ? `<p>${escape(place.conditionCaution)}</p>` : ''}${sourceLine(edition)}
+      <a href="/questions/${escape(edition.question + areaSuffix(edition))}">측정 질문 보기</a>
       ${place.entitySlug ? ` · <a href="https://www.genrank.com/ko-kr/e/${escape(encodeURIComponent(place.entitySlug))}">GenRank 대상 원문 ${arrow}</a>` : ''}
-      · <a href="${escape(topicUrl(edition.category, edition.slug))}">이 질문에서 이유 고르기</a>`,
-      ogImage(edition.category, place.image));
+      · <a href="${escape(scopedTopic(edition))}">이 질문에서 이유 고르기</a>`,
+      shareImage);
   }
   if (path === '/cases/gimpo' || path === '/brands/gahye' || path === '/brands/limegrass') {
     const edition = getEdition(path === '/brands/limegrass' ? 'gg-yongin' : 'gg-gimpo');
@@ -341,19 +389,26 @@ export function publicPage(url, activeEdition) {
     const copy = path === '/cases/gimpo' ? '푸른한옥의 연못과 카페 드 첼시의 브런치를 고르면, 두 이유를 가혜리에서도 즐길 수 있는지 확인할 수 있어요.' : `${place.address}의 카페·이유·공개 근거를 확인해 보세요.`;
     const mixed = place.coverage?.together === 0 ? `<p>${escape(edition.week)} 측정 주에 AI ${escape(place.coverage.responses)}종 중 ${escape(place.coverage.mentions)}종이 ${escape(place.name)}를 소개했어요. 이 카페 설명에 연못과 브런치를 함께 적은 답은 없었어요.</p>` : '';
     return infoPage(url, title, copy, `<h2>${escape(place.name)}</h2><p>${escape(place.address)}</p>${mixed}${factList(edition, place)}
-      <h2>공개 근거</h2>${sourceList(place)}<p>${escape(place.note)}</p>${sourceLine(edition)}`);
+      <h2>공개 근거</h2>${sourceList(place)}<p>${escape(place.note)}</p>${sourceLine(edition)}`, path.startsWith('/brands/') ? '/og' + path + '.jpg' : undefined);
   }
   const categoryPage = path.match(/^\/categories\/([a-z]+)$/u);
   if (categoryPage && categories[categoryPage[1]]) {
     const category = categoryPage[1];
-    const items = category === 'cafes' ? catalog() : topicList(category).map((item) => getEdition(item.slug, item.week, undefined, category).region);
+    const measurements = topicList(category);
+    const bySlug = new Map(measurements.map((edition) => [edition.slug, edition]));
+    const items = category === 'cafes' ? catalog() : measurements.map((item) => getEdition(item.slug, item.week, undefined, category).region);
     const checked = [...placePages().values()].filter((item) => item.category === category).map((item) => {
       const edition = getEdition(item.slug, item.week, undefined, category);
       const place = edition.places.find((candidate) => candidate.id === item.id);
       return { url: item.url, name: place.name, visit: visitBadge(visitStatus(place, category)) };
     });
-    return infoPage(url, `${categories[category]}에서 즐길 두 가지`, '주제를 고르고 소개된 장소에서 마음에 드는 이유를 골라 보세요.',
-      topics(category) + (items.length ? `<ul class="catalog-list">${items.map((r) => `<li><a href="${escape(topicUrl(category, r.slug))}">${escape(regionLabel(r))}</a></li>`).join('')}</ul>` : '<p>이 분야의 측정판을 확인하고 있어요. 다른 분야를 먼저 열어볼 수 있어요.</p>') +
+    return infoPage(url, `${categories[category]}에서 즐길 두 가지`, categoryDescriptions[category],
+      topics(category) + `<p class="source-line">${sourceCreditLink('https://www.genrank.com/ko-kr', escape)} · 질문별 측정 주와 원문</p>` +
+      (items.length ? `<ul class="catalog-list">${items.map((region) => {
+        const measurement = bySlug.get(region.slug);
+        return `<li><a href="${escape(topicUrl(category, region.slug))}">${escape(regionLabel(region))}</a>${measurement ?
+          `<p class="story-scope"><time datetime="${escape(measurement.week)}">${escape(measurement.week)}</time> 측정 주 · <a href="${escape(questionUrl(measurement.question))}" aria-label="${escape(`${regionLabel(region)} GenRank 질문 원문`)}" target="_blank" rel="noopener noreferrer">질문 원문 ${arrow}</a></p>` : ''}</li>`;
+      }).join('')}</ul>` : '<p>이 분야의 측정판을 확인하고 있어요. 다른 분야를 먼저 열어볼 수 있어요.</p>') +
       `<section id="verified"><h2>장소 안내 둘러보기</h2>${checked.length ? `<ul class="catalog-list">${checked.map((item) => `<li><a href="${escape(item.url)}">${escape(item.name)}</a>${item.visit ? ` · ${escape(item.visit)}` : ''}</li>`).join('')}</ul>` : '<p>아직 이 분야에 안내할 장소가 없어요.</p>'}</section>`, ogImage(category));
   }
   const question = path.match(/^\/questions\/([a-z0-9-]+)$/u);
@@ -364,10 +419,10 @@ export function publicPage(url, activeEdition) {
     const label = regional(edition.category) ? regionLabel(edition.region) : categories[edition.category];
     return infoPage(url, regional(edition.category) ? `${label} · ${edition.questionText || '추천 질문'}` : edition.questionText,
       regional(edition.category) ? `${label}의 ${categories[edition.category]}에 관해 GenRank에서 공개한 AI 답변을 살펴보세요.` : `‘${edition.questionText}’라는 질문의 GenRank 공개 답변과 각 AI가 소개한 이유를 살펴보세요.`,
-      `<h2>어떤 곳이 나왔나요?</h2><ul>${selectableCards(edition).slice(0, 12).map((item) =>
+      `${areaLine(edition)}<h2>어떤 곳이 나왔나요?</h2><ul>${selectableCards(edition).slice(0, 12).map((item) =>
         `<li>${escape(item.venue)} · ${escape(item.reason)} · ${item.kind === 'official'
           ? `<a href="${escape(item.source.url)}" target="_blank" rel="noopener noreferrer">공개 자료 ${arrow}</a>`
-          : escape(item.model || 'AI 답변')}` + '</li>').join('')}</ul>${sourceLine(edition)}<a href="${escape(topicUrl(edition.category, edition.slug))}">이 질문에서 이유 고르기 →</a>`, ogImage(edition.category, edition.questions[0]?.image));
+          : escape(item.model || 'AI 답변')}` + '</li>').join('')}</ul>${sourceLine(edition)}<a href="${escape(scopedTopic(edition))}">이 질문에서 이유 고르기 →</a>`, questionImage(edition));
   }
   return null;
 }

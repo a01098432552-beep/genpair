@@ -16,3 +16,4 @@ api.txt
 *.sqlite-wal
 src/data/verified-extensions.json
 wrangler.production.local.jsonc
+.local-check/

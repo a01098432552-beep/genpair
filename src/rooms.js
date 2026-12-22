@@ -1,4 +1,6 @@
 import { compareChoices, todayKorea, validChoice, verifiedReplacements, visitStatus } from './catalog.js';
+import { explainComparison } from './provenance.js';
+import { comparisonRecord } from './week-comparison.js';
 
 const ttl = 72 * 60 * 60 * 1000;
 const idPattern = /^[a-f0-9]{32}$/u;
@@ -62,8 +64,9 @@ export function presentRoom(room, role, edition, today = todayKorea()) {
     legacyAgreement: !room.agreement && room.owner_vote === 'accept' && room.guest_vote === 'accept'
       && !room.owner_vote_place_id && !room.guest_vote_place_id,
     rejected: ownVote === 'reject' || otherVote === 'reject',
-    result,
-    proposal,
+    result: room.agreement ? { ...explainComparison(edition, result), savedComparison: comparisonRecord(edition, room.agreement.choices) }
+      : explainComparison(edition, result),
+    proposal: explainComparison(edition, proposal),
   };
 }
 
@@ -133,16 +136,23 @@ export async function getRoom(db, id) {
     agreement: parseChoice(room.agreement) } : null;
 }
 
-export async function createRoom(db, edition) {
+export async function createRoom(db, edition, archivedBundle) {
   const id = randomHex(16);
   const host = randomHex(32);
   const invite = randomHex(32);
   const now = Date.now();
-  const [, result] = await db.batch([
+  const create = [
     db.prepare('DELETE FROM rooms WHERE id IN (SELECT id FROM rooms WHERE expires_at <= ? LIMIT 25)').bind(now),
-    db.prepare('INSERT INTO rooms (id, owner_hash, invite_hash, category, region, edition, edition_revision, created_at, expires_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM rooms WHERE created_at >= ?) < ?')
-      .bind(id, await digest(host), await digest(invite), edition.category, edition.slug, edition.week, edition.revision || null, now, now + ttl, now - 60000, 45),
-  ]);
+    db.prepare('INSERT INTO rooms (id, owner_hash, invite_hash, category, region, edition, edition_revision, area_filter, created_at, expires_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM rooms WHERE created_at >= ?) < ?')
+      .bind(id, await digest(host), await digest(invite), edition.category, edition.slug, edition.week, archivedBundle?.revision || edition.revision || null,
+        edition.area?.id || null, now, now + ttl, now - 60000, 45),
+  ];
+  if (archivedBundle) {
+    create.push(db.prepare(`INSERT OR IGNORE INTO edition_revisions (category, slug, revision, week, published_at, snapshot)
+      SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ?)`)
+      .bind(edition.category, edition.slug, archivedBundle.revision, edition.week, now, archivedBundle.snapshot, id));
+  }
+  const [, result] = await db.batch(create);
   if (result.meta.changes !== 1) return null;
   return { id, host, invite, expiresAt: now + ttl };
 }

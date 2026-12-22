@@ -4,7 +4,7 @@ import path from 'node:path';
 import { aliases, collectEvidence, normalize } from '../src/edition-evidence.js';
 import { currentOfficialSource } from '../src/catalog.js';
 import { VERIFIED_EDITIONS } from '../src/data/verified.js';
-import { measuredDigest } from '../src/refresh-edition.js';
+import { measuredAnswers, measuredDigest } from '../src/refresh-edition.js';
 import { verifyExcerpt } from './proof.mjs';
 import { orderSpotlight, uniqueReasonCards } from './spotlight.mjs';
 
@@ -129,7 +129,7 @@ for (const file of files) {
   }
   if (regional) currentRegions.set(slug, { slug, label: region.name_ko, parent: locations.get(region.parent_id)?.name_ko || '', aliases: region.aliases || [], regionId: region.id });
   editions.push({ slug, category, week: data.week_start, question: data.question.slug, questionText: data.question.text,
-    questionId: data.question.id, measuredDigest: await measuredDigest(data),
+    questionId: data.question.id, measuredDigest: await measuredDigest(data), answerDigests: await measuredAnswers(data),
     version: data.methodology_version, status: 'complete', models: [...names.values()],
     questions: [...orderSpotlight(questions, verifiedCards.length).slice(0, 18), ...officialCards],
     places: [...places, ...[...pending.values()].filter((item) => item.facts.length > 1)] });

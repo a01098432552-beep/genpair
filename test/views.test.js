@@ -72,20 +72,44 @@ test('비공개 방에서 다음 방법으로 바로 가는 링크는 참여한 
   assert.doesNotMatch(roomPage('fixture-room', null, null, url), /id="room-result-jump"/u);
 });
 
+test('김포 방의 앞쪽 추천 카드는 골고루 삽화를 보이고 예시 위치 링크는 선택되지 않는다', () => {
+  const edition = getEdition('gg-gimpo');
+  const url = new URL('https://genpair.test/room/fixture-room');
+  const html = roomPage('fixture-room', edition, 'guest', url);
+  const spotlight = html.split('<div class="card-grid room-spotlight">')[1].split('삽화는 주제 예시예요.')[0];
+  assert.equal([...spotlight.matchAll(/data-choice="/gu)].length, 4);
+  assert.equal([...spotlight.matchAll(/<img /gu)].length, 4);
+  assert.match(html, /data-find-choice="gimpo-pond"/u);
+  assert.match(html, /data-find-choice="gimpo-brunch"/u);
+  assert.doesNotMatch(spotlight, /aria-pressed="true"/u);
+});
+
 test('매장 프로필로 확인한 조건은 AI 답변 원문과 다른 출처로 표시한다', () => {
   const base = getEdition('gg-gimpo');
   const [site] = fixture.places;
   const [fact] = site.facts;
-  const source = { ...site.sources[0], title: '지도 매장 프로필', checkedOn: '2026-01-01' };
+  const source = { ...site.sources[0], title: '지도 매장 프로필 · · 검색에서 확인', checkedOn: '2026-01-01' };
   const official = { reason: '주차', entityId: fact.entityId, sourceIndex: 0, detail: '공개 지도 주차 정보', kind: 'official' };
   const card = { id: 'fixture-parking', venue: site.name, reason: '주차', source, kind: 'official', entityId: fact.entityId };
   const edition = { ...base, models: fixture.models, questions: [...fixture.questions, card],
     places: [{ ...site, sources: [source], facts: [...site.facts, official], mentionModels: [{ model: fact.model, modelId: fact.modelId }] }] };
   const html = appPage(edition, new URL('https://genpair.test/'));
   assert.match(html, /공개 자료에서 조건 확인/u);
-  assert.match(html, /지도 매장 프로필/u);
+  assert.match(html, /지도 매장 프로필 · 검색에서 확인/u);
   assert.match(html, /지점이 나온 GenRank 질문/u);
   assert.doesNotMatch(html, /공식 안내에서 확인|undefined 원문/u);
+});
+
+test('장소의 등록 정보는 원래 링크와 설명을 유지하고 제목의 중복 중점을 표시하지 않는다', () => {
+  const edition = getEdition('jeonju');
+  const place = edition.places.find(({ id }) => id === 'place-jeonju');
+  const [original] = place.sources;
+  const url = new URL('/places/cafes/jeonju/place-jeonju', 'https://genpair.test');
+  const html = publicPage(url, edition);
+  assert.match(html, /미곡로스터리 매장 채널 · 업체 등록 정보\(검색에서 확인\)/u);
+  assert.ok(html.includes(`href="${original.url}"`));
+  assert.ok(html.includes(original.detail));
+  assert.ok((original.title || original.label).includes('· ·'));
 });
 
 test('지역과 주제의 장소 안내 필터는 현재 영업 여부를 약속하지 않는다', () => {
@@ -110,4 +134,41 @@ test('장소 상세 제목과 설명은 해당 질문으로 구분된다', () =>
     assert.ok(!titles.has(title), item.url);
     titles.add(title);
   }
+});
+
+test('초기 HTML에서 질문과 사례별 공유 카드가 구별되고 비공개 방에는 공유 메타가 없다', async () => {
+  const { default: worker } = await import('../src/worker.js');
+  const exact = {
+    '/regions/gg-gimpo': '/og/questions/cafes/gg-gimpo.jpg',
+    '/regions/gg-yongin': '/og/questions/cafes/gg-yongin.jpg',
+    '/cases/gimpo': '/og/cases/gimpo.jpg',
+    '/cases/changes': '/og/cases/changes.jpg',
+  };
+  for (const [path, preview] of Object.entries(exact)) {
+    const origin = 'https://genpair.test';
+    const response = await worker.fetch(new Request(origin + path), {});
+    const html = await response.text();
+    assert.equal(response.status, 200);
+    assert.ok(html.includes(`property="og:image" content="${origin + preview}"`));
+    assert.ok(html.includes(`rel="canonical" href="${origin + path}"`));
+  }
+  assert.doesNotMatch(roomPage('fixture-room', getEdition('gg-gimpo'), 'guest', new URL('https://genpair.test/room/fixture-room')), /property="og:image"/u);
+});
+
+test('장소와 브랜드는 다른 공유 그림을 쓰며 새 판에만 있는 장소·질문은 주제 그림으로 표시한다', () => {
+  const origin = 'https://genpair.test';
+  const sample = placePages().keys().next().value;
+  const html = publicPage(new URL(sample, origin));
+  assert.ok(html.includes(`property="og:image" content="${origin}/og${sample}.jpg"`));
+  for (const route of ['/brands/gahye', '/brands/limegrass']) {
+    assert.match(publicPage(new URL(route, origin)), new RegExp(`content="${origin}/og${route}.jpg"`, 'u'));
+  }
+  const base = getEdition('gg-gimpo');
+  const place = { ...base.places[0], id: 'new-venue' };
+  const newPlace = publicPage(new URL('/places/cafes/gg-gimpo/new-venue', origin), { ...base, places: [place] });
+  const newQuestion = appPage({ ...base, slug: 'new-topic' }, new URL('/regions/new-topic', origin));
+  for (const page of [newPlace, newQuestion]) assert.match(page, /property="og:image" content="https:\/\/genpair\.test\/art\//u);
+  const categoryDescriptions = ['cafes', 'dining', 'culture', 'outdoor', 'show', 'camp'].map((category) =>
+    publicPage(new URL(`/categories/${category}`, origin)).match(/name="description" content="([^"]+)"/u)?.[1]);
+  assert.equal(new Set(categoryDescriptions).size, 6);
 });

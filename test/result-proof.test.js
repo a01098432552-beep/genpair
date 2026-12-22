@@ -40,3 +40,14 @@ test('공통 자료의 같은 설명은 한 번만 나오고 조건별 설명과
   assert.match(layout.rows, /브런치 안내/u);
   assert.match(layout.rows, /시험 AI 원문/u);
 });
+
+test('출처 제목의 반복 중점만 정리하고 공통 근거의 양쪽 링크와 설명을 유지한다', () => {
+  const profile = { url: 'https://example.test/profile', checkedOn: '2026-12-23', label: '매장 채널 · · 업체 등록 정보(검색에서 확인)' };
+  const layout = renderProof([[fact(0, '주차 안내 · · 원문')], [fact(0, '음료 안내')]], ['주차', '음료'], [profile], ai);
+  assert.match(layout.common, /매장 채널 · 업체 등록 정보\(검색에서 확인\)/u);
+  assert.ok(layout.common.includes('href="' + profile.url + '"'));
+  assert.ok(layout.common.includes('2026-12-23 확인'));
+  assert.equal([...layout.rows.matchAll(/href="#shared-proof-1"/gu)].length, 2);
+  assert.ok(layout.rows.includes('주차 안내 · · 원문'));
+  assert.ok(profile.label.includes('· ·'));
+});

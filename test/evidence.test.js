@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compareChoices, getEdition, visitStatus } from '../src/catalog.js';
 import { verifyExcerpt } from '../scripts/proof.mjs';
+import { collectEvidence } from '../src/edition-evidence.js';
 import editionFixture from './fixtures/selection.json' with { type: 'json' };
 
 const response = {
@@ -23,6 +24,52 @@ test('빈 줄과 구조화한 특징은 허용하고 다른 제목과 부수 지
   assert.equal(verifyExcerpt(fixture, '12345678', ['알파 카페 강변미술관', '설치', '강변미술관']), '12345678-abc');
   assert.equal(verifyExcerpt(fixture, '12345678', ['알파 카페 강변미술관', '수플레', '강변미술관']), null);
   assert.equal(verifyExcerpt(fixture, '12345678', ['알파 카페 강변미술관', '설치', '다른미술관']), null);
+});
+
+test('공백·구두점·영문 대소문자가 섞인 상호명은 반복돼도 동적 정규식 없이 조건에서 제외한다', () => {
+  const source = { model_id: 'example-model', entities: [{ id: 'first', name: '연 못 Cafe2' }, { id: 'second', name: '사진관 갤러리' }],
+    response_text: '1. 연.못 ＣＡＦＥ２ — 연·못 caFe2에서 브런치.\n  - 갓 구운 베이커리\n  - 사진관 갤러리의 사진\n2. 연 못 Cafe2, 사진관 갤러리, 한옥' };
+  const original = globalThis.RegExp;
+  let compiledNames = 0;
+  globalThis.RegExp = new Proxy(original, {
+    construct(target, args, constructor) {
+      if (args[1] === 'giu') compiledNames++;
+      return Reflect.construct(target, args, constructor);
+    },
+  });
+  try {
+    const curated = [{ venue: '연 못 Cafe2', model: 'Example', keywords: ['갓 구운'], reason: '갓 구운 빵' }];
+    const rows = collectEvidence(source, 'Example', 'local', '2026-12-20', curated);
+    assert.deepEqual(rows.map(({ entityId, reason }) => [entityId, reason]),
+      [['first', '브런치'], ['first', '베이커리'], ['first', '갓 구운 빵'], ['second', '사진']]);
+    assert.equal(compiledNames, 0);
+  } finally { globalThis.RegExp = original; }
+});
+
+test('헷갈리는 유니코드 이름과 지점 이름 속 키워드를 실제 설명으로 세지 않는다', () => {
+  const source = { model_id: 'example-model', entities: [{ id: 'book', name: 'Élan 북카페' }, { id: 'parking', name: '주차 카페' }],
+    response_text: '1. éLAN 북-카페 조용한 자리.\n2. 주차 카페, 인근 유료 주차장이 있고 브런치 안내.' };
+  const rows = collectEvidence(source, 'Example', 'local', '2026-12-20');
+  assert.deepEqual(rows.map(({ entityId, reason }) => [entityId, reason]), [['book', '조용한 자리'], ['parking', '브런치']]);
+});
+
+test('드문 문자 상호명도 긴 정규식 없이 기존 Unicode 대소문자·경계 규칙을 사용한다', () => {
+  const source = { model_id: 'example-model', entities: [
+    { id: 'greek', name: '이오타 브런치' }, { id: 'accent', name: 'Élan 북카페' },
+  ], response_text: '1. 이오타ͅ브런치 좌석.\n2. éLAN 북-카페 조용한 자리.' };
+  const original = globalThis.RegExp;
+  let patternsWithGaps = 0;
+  globalThis.RegExp = new Proxy(original, {
+    construct(target, args, constructor) {
+      if (typeof args[0] === 'string' && args[0].includes('[^\\p{L}\\p{N}]*')) patternsWithGaps++;
+      return Reflect.construct(target, args, constructor);
+    },
+  });
+  try {
+    const rows = collectEvidence(source, 'Example', 'local', '2026-12-20');
+    assert.deepEqual(rows.map(({ entityId, reason }) => [entityId, reason]), [['greek', '브런치'], ['accent', '조용한 자리']]);
+    assert.equal(patternsWithGaps, 0);
+  } finally { globalThis.RegExp = original; }
 });
 
 test('후보에서 저장한 취향의 마지막 AI·공식 근거를 모두 빼면 확정이 사라진다', () => {

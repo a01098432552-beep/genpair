@@ -1,5 +1,6 @@
 import { headerNumber, officialRequestUrl } from '../scripts/genrank-reader.mjs';
 import { bundledMeasurement, editionTarget, targetsForScope } from './edition-store.js';
+import { editionExploreSummary } from './explore-summary.js';
 import { buildRefreshedEdition, completeQuestion, measuredDigest } from './refresh-edition.js';
 
 const hour = 3_600_000;
@@ -120,6 +121,16 @@ async function deferJob(db, job, now, reply) {
     .bind(readyAt, attempt, job.category, job.slug, job.week).run();
 }
 
+function encodedExploreSummary(edition) {
+  try {
+    const summary = JSON.stringify(editionExploreSummary(edition));
+    return new TextEncoder().encode(summary).byteLength <= 48 * 1024 ? summary : null;
+  } catch {
+    // An optional index must not prevent the measured edition from being published.
+    return null;
+  }
+}
+
 async function refreshQuestion(db, job, options) {
   const { now } = options;
   const target = editionTarget(job.category, job.slug);
@@ -130,7 +141,8 @@ async function refreshQuestion(db, job, options) {
   }
   await db.prepare(`UPDATE edition_refresh_jobs SET ready_at = ?, attempts = attempts + 1
     WHERE category = ? AND slug = ? AND week = ?`).bind(now + hour, job.category, job.slug, job.week).run();
-  const current = await db.prepare(`SELECT l.week, l.revision, l.measured_digest, l.question_id, e.snapshot FROM edition_latest l
+  const current = await db.prepare(`SELECT l.week, l.revision, l.measured_digest, l.question_id, e.snapshot,
+    e.explore_summary IS NOT NULL AS summary_ready FROM edition_latest l
     LEFT JOIN edition_revisions e ON e.category = l.category AND e.slug = l.slug AND e.revision = l.revision
     WHERE l.category = ? AND l.slug = ?`).bind(job.category, job.slug).first();
   const prior = current?.snapshot && current.week >= bundle.week ? JSON.parse(current.snapshot) : bundle;
@@ -153,7 +165,14 @@ async function refreshQuestion(db, job, options) {
     checked_at = excluded.checked_at
     WHERE edition_latest.week <= excluded.week`).bind(job.category, job.slug, revision, job.week, digest, reply.data.question.id, Date.now());
   if (digest === observed || (bundle.week === job.week && !observed && !current?.revision)) {
-    await db.batch([pointer(current?.week === job.week ? current.revision : null), dropJob(db, job)]);
+    const statements = [pointer(current?.week === job.week ? current.revision : null), dropJob(db, job)];
+    if (current?.week === job.week && current.snapshot && !current.summary_ready) {
+      const summary = encodedExploreSummary(prior);
+      if (summary) statements.push(db.prepare(`UPDATE edition_revisions SET explore_summary = ?
+        WHERE category = ? AND slug = ? AND revision = ? AND explore_summary IS NULL`)
+        .bind(summary, job.category, job.slug, current.revision));
+    }
+    await db.batch(statements);
     return reply.delayUntil;
   }
   const edition = await buildRefreshedEdition(identity, reply.data, prior, job.week, dateKorea(now), digest, bundle);
@@ -164,8 +183,8 @@ async function refreshQuestion(db, job, options) {
     return reply.delayUntil;
   }
   await db.batch([
-    db.prepare(`INSERT OR IGNORE INTO edition_revisions (category, slug, revision, week, published_at, snapshot) VALUES (?, ?, ?, ?, ?, ?)`)
-      .bind(job.category, job.slug, revision, job.week, now, snapshot),
+    db.prepare(`INSERT OR IGNORE INTO edition_revisions (category, slug, revision, week, published_at, snapshot, explore_summary) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind(job.category, job.slug, revision, job.week, now, snapshot, encodedExploreSummary(edition)),
     pointer(revision),
     dropJob(db, job),
   ]);
