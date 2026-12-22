@@ -213,7 +213,21 @@ function controls(edition, room = false) {
 const stale = (edition) => Date.now() - Date.parse(edition.week) > 10 * 86400000;
 const weekNote = (edition) => edition.priorWeek ? ` · 이전 측정 주, 최신 완료 주 ${escape(edition.currentWeek)}`
   : stale(edition) ? ' · 마지막으로 확인한 주' : '';
-const sourceLine = (edition) => `<p class="source-line"><strong>출처: GenRank.com</strong><span>${escape(edition.week)} 측정 주${weekNote(edition)}</span><a href="${escape(edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">질문·AI 답변 원문 ${arrow}</a></p>`;
+const answerCount = (edition) => edition.models.length ? `<span>AI 답변 ${edition.models.length}개</span>` : '';
+const koreaTime = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+function apiCheckLine(edition) {
+  const checked = new Date(edition.checkedAt);
+  if (!edition.checkedAt || !Number.isFinite(checked.getTime())) return '';
+  return `<span class="source-api-check">GenRank API 확인 <time datetime="${checked.toISOString()}">${koreaTime.format(checked)}</time> (한국 시간)</span>`;
+}
+
+function sourceLine(edition, showCheck = true) {
+  const checked = showCheck ? apiCheckLine(edition) : '';
+  return `<p class="source-line"><strong>출처: GenRank.com</strong><span>${escape(edition.week)} 측정 주${weekNote(edition)}</span>${checked ? answerCount(edition) : ''}<a href="${escape(edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">질문·AI 답변 원문 ${arrow}</a>${checked}</p>`;
+}
 
 export function appPage(edition, url) {
   const first = url.pathname === '/';
@@ -227,10 +241,10 @@ export function appPage(edition, url) {
       <h1>${cafe ? '두 취향이 만나는 카페' : escape(edition.questionText || edition.region.label)}</h1>
       <p>하고 싶은 두 가지를 골라 보세요.<br class="small-only"> 한 곳에서 둘 다 즐길 수 있는지 찾아볼게요.</p>
       </section>
-      <p class="source-kicker"><a href="${escape(edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">출처: GenRank.com ${arrow}</a><span>${escape(edition.week.slice(5).replace('-', '월 '))}일 주${weekNote(edition)}</span>${edition.models.length ? `<span>AI 답변 ${edition.models.length}개</span>` : ''}</p>
+      <p class="source-kicker"><a href="${escape(edition.sourceUrl)}" target="_blank" rel="noopener noreferrer">출처: GenRank.com ${arrow}</a><span>${escape(edition.week.slice(5).replace('-', '월 '))}일 주${weekNote(edition)}</span>${answerCount(edition)}${apiCheckLine(edition)}</p>
       ${controls(edition)}
       <div id="result" tabindex="-1" aria-live="polite"></div>
-      ${sourceLine(edition)}
+      ${sourceLine(edition, false)}
       <section id="recent" class="recent" hidden aria-label="최근 약속"></section>
       <noscript><p>조건을 고르려면 JavaScript를 켜 주세요. <a href="/cases/gimpo">실제 김포 사례 보기</a></p></noscript>
       </main>${regionDialog(edition)}

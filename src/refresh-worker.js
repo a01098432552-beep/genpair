@@ -147,10 +147,11 @@ async function refreshQuestion(db, job, options) {
   }
   const digest = await measuredDigest(reply.data);
   const observed = current?.week === job.week ? current.measured_digest : bundle.week === job.week ? bundle.measuredDigest : null;
-  const pointer = (revision) => db.prepare(`INSERT INTO edition_latest (category, slug, revision, week, measured_digest, question_id)
-    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (category, slug) DO UPDATE SET
-    revision = excluded.revision, week = excluded.week, measured_digest = excluded.measured_digest, question_id = excluded.question_id
-    WHERE edition_latest.week <= excluded.week`).bind(job.category, job.slug, revision, job.week, digest, reply.data.question.id);
+  const pointer = (revision) => db.prepare(`INSERT INTO edition_latest (category, slug, revision, week, measured_digest, question_id, checked_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (category, slug) DO UPDATE SET
+    revision = excluded.revision, week = excluded.week, measured_digest = excluded.measured_digest, question_id = excluded.question_id,
+    checked_at = excluded.checked_at
+    WHERE edition_latest.week <= excluded.week`).bind(job.category, job.slug, revision, job.week, digest, reply.data.question.id, Date.now());
   if (digest === observed || (bundle.week === job.week && !observed && !current?.revision)) {
     await db.batch([pointer(current?.week === job.week ? current.revision : null), dropJob(db, job)]);
     return reply.delayUntil;
